@@ -55,6 +55,8 @@ export const featureCategories: FeaturesByCategory = {
     { id: 'showMaterialEditor', name: 'Material Editor', description: 'Edit and apply materials to objects', hotkey: 'M', icon: Palette, category: 'Core Workspace', enabledByDefault: false },
     { id: 'showMinimap', name: 'Minimap', description: 'Display scene overview minimap', icon: MapPin, category: 'Core Workspace', enabledByDefault: false },
     { id: 'showMeasurementTool', name: 'Measurement Tool', description: 'Measure distances and dimensions', hotkey: 'T', icon: Ruler, category: 'Core Workspace', enabledByDefault: false },
+    { id: 'showSitePlan', name: 'Site Plan (true scale)', description: 'Lay a plot layout or survey drawing on the ground at real scale', icon: Map, category: 'Core Workspace', enabledByDefault: false },
+    { id: 'showPanoramaTour', name: '360° Tour', description: 'Capture a viewpoint and let clients look around inside it on any phone', icon: Camera, category: 'Core Workspace', enabledByDefault: false },
     { id: 'showBIMIntegration', name: 'BIM Integration', description: 'Load and interact with BIM models', icon: Layers, category: 'Core Workspace', enabledByDefault: false },
     { id: 'showPropertyInspector', name: 'Property Inspector', description: 'Inspect and edit object properties', icon: Settings, category: 'Core Workspace', enabledByDefault: false },
     { id: 'showSceneBrowser', name: 'Scene Browser', description: 'Browse and manage scene assets', icon: Layers, category: 'Core Workspace', enabledByDefault: false },

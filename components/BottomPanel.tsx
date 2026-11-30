@@ -81,7 +81,7 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
   };
 
   return (
-    <div className="h-64 bg-background border-t border-gray-600">
+    <div className="nz-sheet h-64">
       <Tabs defaultValue="performance" className="h-full">
         <TabsList className="flex overflow-x-auto sm:grid sm:w-full sm:grid-cols-5">
           <TabsTrigger value="performance" className="shrink-0 sm:shrink">Performance</TabsTrigger>

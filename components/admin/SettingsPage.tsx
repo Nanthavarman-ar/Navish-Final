@@ -11,6 +11,7 @@ import { Switch } from '../ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { Badge } from '../ui/badge';
+import { PACKAGES, formatINR } from '../site/pricing';
 import {
   Settings,
   User,
@@ -26,8 +27,45 @@ import {
   Eye,
   Save,
   LogOut,
-  CreditCard
+  CreditCard,
+  Tag
 } from 'lucide-react';
+
+interface PackageForm {
+  name: string;
+  price: string;
+  delivery: string;
+  tagline: string;
+  payLink: string;
+}
+
+/** The shipped prices, as editable form values (all strings, so a field can be cleared). */
+const defaultPackageForms = (): Record<string, PackageForm> =>
+  Object.fromEntries(
+    PACKAGES.map((pkg) => [
+      pkg.id,
+      { name: pkg.name, price: String(pkg.price), delivery: pkg.delivery, tagline: pkg.tagline, payLink: pkg.payLink ?? '' },
+    ]),
+  );
+
+/** Saved values on top of the defaults - a missing or malformed field keeps its default. */
+const mergePackageForms = (saved: unknown): Record<string, PackageForm> => {
+  const base = defaultPackageForms();
+  if (!saved || typeof saved !== 'object') return base;
+  const map = saved as Record<string, Partial<PackageForm>>;
+  for (const id of Object.keys(base)) {
+    const value = map[id];
+    if (!value || typeof value !== 'object') continue;
+    base[id] = {
+      name: typeof value.name === 'string' && value.name.trim() ? value.name : base[id].name,
+      price: value.price !== undefined && value.price !== null && String(value.price).trim() !== '' ? String(value.price) : base[id].price,
+      delivery: typeof value.delivery === 'string' ? value.delivery : base[id].delivery,
+      tagline: typeof value.tagline === 'string' ? value.tagline : base[id].tagline,
+      payLink: typeof value.payLink === 'string' ? value.payLink : base[id].payLink,
+    };
+  }
+  return base;
+};
 
 export function SettingsPage() {
   const { user, logout } = useAuth();
@@ -61,7 +99,11 @@ export function SettingsPage() {
     
     // Storage
     autoCleanup: true,
-    cleanupDays: '30'
+    cleanupDays: '30',
+
+    // What /pricing shows: these are the defaults from components/site/pricing.ts and
+    // whatever was last saved, kept as strings so a field can be cleared while typing.
+    packages: defaultPackageForms()
   });
 
   const [isSaving, setIsSaving] = useState(false);
@@ -129,7 +171,7 @@ export function SettingsPage() {
           // Drop keys from older saves that no longer mean anything (see above).
           const { twoFactorEnabled, sessionTimeout, passwordExpiry, storageUsed: _u, storageLimit, ...saved } = data.settings;
           void twoFactorEnabled; void sessionTimeout; void passwordExpiry; void _u; void storageLimit;
-          setSettings((prev) => ({ ...prev, ...saved }));
+          setSettings((prev) => ({ ...prev, ...saved, packages: mergePackageForms(saved.packages) }));
         }
       } catch (error) {
         console.error('Failed to load saved settings:', error);
@@ -142,7 +184,41 @@ export function SettingsPage() {
     setSettings(prev => ({ ...prev, [key]: value }));
   };
 
+  const updatePackage = (id: string, field: keyof PackageForm, value: string) => {
+    setSettings((prev) => ({
+      ...prev,
+      packages: { ...prev.packages, [id]: { ...prev.packages[id], [field]: value } },
+    }));
+  };
+
+  // Stored as numbers/plain strings so the public pricing endpoint can return them as-is.
+  const packagePayload = () =>
+    Object.fromEntries(
+      Object.entries(settings.packages).map(([id, form]) => {
+        const price = Number(form.price);
+        const fallback = PACKAGES.find((pkg) => pkg.id === id);
+        return [
+          id,
+          {
+            name: form.name.trim() || fallback?.name || id,
+            price: Number.isFinite(price) && price >= 0 ? price : fallback?.price ?? 0,
+            delivery: form.delivery.trim(),
+            tagline: form.tagline.trim(),
+            payLink: form.payLink.trim(),
+          },
+        ];
+      }),
+    );
+
+  const invalidPayLink = Object.values(settings.packages).find(
+    (form) => form.payLink.trim() !== '' && !/^https?:\/\//i.test(form.payLink.trim()),
+  );
+
   const handleSave = async () => {
+    if (invalidPayLink) {
+      showToast.error('Check the payment link', 'A payment link must start with https:// (or leave it empty)');
+      return;
+    }
     setIsSaving(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -156,7 +232,11 @@ export function SettingsPage() {
           'Authorization': `Bearer ${session.access_token}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify(settings)
+        body: JSON.stringify({
+          ...settings,
+          packages: packagePayload(),
+          pricingUpdatedAt: new Date().toISOString(),
+        })
       });
       if (!response.ok) {
         throw new Error(`Save failed: ${response.status}`);
@@ -232,6 +312,10 @@ export function SettingsPage() {
           <TabsTrigger value="storage" className="data-[state=active]:bg-cyan-500">
             <Database className="w-4 h-4 mr-2" />
             Storage
+          </TabsTrigger>
+          <TabsTrigger value="packages" className="data-[state=active]:bg-cyan-500">
+            <Tag className="w-4 h-4 mr-2" />
+            Packages
           </TabsTrigger>
           <TabsTrigger value="payment" className="data-[state=active]:bg-cyan-500">
             <CreditCard className="w-4 h-4 mr-2" />
@@ -619,6 +703,118 @@ export function SettingsPage() {
                 <Lock className="w-4 h-4" />
                 <span>Login is secured via Supabase Auth. Add 2FA in Security tab for extra safety.</span>
               </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+        {/* Package prices and payment links - these are the numbers /pricing shows */}
+        <TabsContent value="packages">
+          <Card className="bg-slate-800/50 border-slate-700/80">
+            <CardHeader>
+              <CardTitle className="text-white">Packages &amp; Pricing</CardTitle>
+              <CardDescription className="text-gray-400">
+                What the website charges for a walkthrough project. Changes go live on /pricing after you click Save
+                Changes - nothing needs to be rebuilt.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {PACKAGES.map((pkg) => {
+                const form = settings.packages[pkg.id];
+                if (!form) return null;
+                const livePrice = Number(form.price);
+                const hasStaleLink = form.payLink.trim() !== '' && !/^https?:\/\//i.test(form.payLink.trim());
+                return (
+                  <div key={pkg.id} className="space-y-3 rounded-lg border border-slate-600 bg-slate-700/30 p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <h4 className="font-medium text-white">
+                        {form.name || pkg.name}
+                        {pkg.featured && (
+                          <Badge className="ml-2 border-cyan-500/50 bg-cyan-500/20 text-cyan-300">Featured</Badge>
+                        )}
+                      </h4>
+                      <span className="font-technical text-sm text-cyan-300">
+                        {Number.isFinite(livePrice) && livePrice > 0 ? formatINR(livePrice) : 'Set a price'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <Label htmlFor={`pkg-name-${pkg.id}`} className="text-white">
+                          Package name
+                        </Label>
+                        <Input
+                          id={`pkg-name-${pkg.id}`}
+                          value={form.name}
+                          onChange={(e) => updatePackage(pkg.id, 'name', e.target.value)}
+                          className="bg-slate-700/50 border-slate-600 text-white"
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor={`pkg-price-${pkg.id}`} className="text-white">
+                          Price (₹, exclusive of GST)
+                        </Label>
+                        <Input
+                          id={`pkg-price-${pkg.id}`}
+                          type="number"
+                          min={0}
+                          step={500}
+                          value={form.price}
+                          onChange={(e) => updatePackage(pkg.id, 'price', e.target.value)}
+                          className="bg-slate-700/50 border-slate-600 text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <Label htmlFor={`pkg-tagline-${pkg.id}`} className="text-white">
+                        One-line description
+                      </Label>
+                      <Input
+                        id={`pkg-tagline-${pkg.id}`}
+                        value={form.tagline}
+                        onChange={(e) => updatePackage(pkg.id, 'tagline', e.target.value)}
+                        className="bg-slate-700/50 border-slate-600 text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <Label htmlFor={`pkg-delivery-${pkg.id}`} className="text-white">
+                        Delivery
+                      </Label>
+                      <Input
+                        id={`pkg-delivery-${pkg.id}`}
+                        value={form.delivery}
+                        onChange={(e) => updatePackage(pkg.id, 'delivery', e.target.value)}
+                        placeholder="5–7 working days"
+                        className="bg-slate-700/50 border-slate-600 text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <Label htmlFor={`pkg-link-${pkg.id}`} className="text-white">
+                        Payment link
+                      </Label>
+                      <Input
+                        id={`pkg-link-${pkg.id}`}
+                        value={form.payLink}
+                        onChange={(e) => updatePackage(pkg.id, 'payLink', e.target.value)}
+                        placeholder="https://rzp.io/l/your-link"
+                        className={`bg-slate-700/50 text-white ${hasStaleLink ? 'border-red-400' : 'border-slate-600'}`}
+                      />
+                      <p className="mt-1 text-xs text-gray-400">
+                        A Razorpay / Instamojo / UPI link. Leave it empty to keep the “Book this package” enquiry button.
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+
+              <p className="text-xs text-gray-400">
+                Included features, hosting periods and FAQ text live in the website code (components/site/pricing.ts).
+                <br />
+                One-time setup: the public /pricing page reads these values from{' '}
+                <code className="text-cyan-300">/public/pricing</code>. If that endpoint is not deployed yet, the page
+                keeps showing the built-in prices until the backend function is updated.
+              </p>
             </CardContent>
           </Card>
         </TabsContent>

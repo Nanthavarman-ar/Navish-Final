@@ -122,8 +122,8 @@ export function SimpleWorkspaceTopBar({
   };
 
   return (
-    <div className="flex flex-col shrink-0">
-      <div className="flex items-center justify-between gap-2 py-2 px-4 bg-gray-900/95 text-white min-h-12 flex-wrap">
+    <div className="nz-topbar flex flex-col shrink-0">
+      <div className="nz-bar-row flex items-center justify-between gap-2 py-1.5 px-3 text-white min-h-[52px] flex-nowrap overflow-x-auto">
         {/* Left - Panel toggles + File ops */}
         <div className="flex items-center gap-1.5 shrink-0">
           {onToggleTopBar && (
@@ -195,7 +195,7 @@ export function SimpleWorkspaceTopBar({
 
         {/* Center - Camera / view modes - compact. Wraps instead of running off the
             right edge on phones. */}
-        <div className="flex items-center gap-1.5 flex-wrap max-w-full">
+        <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
           {onViewModeChange ? (
             <ViewModeSelector mode={viewMode} onModeChange={handleViewMode} compact />
           ) : (

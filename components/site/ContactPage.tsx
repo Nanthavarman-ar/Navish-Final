@@ -1,17 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { SiteShell, SiteLink } from './SiteShell';
 import { LabelCard, SiteImage } from './brand';
 import { SITE, contactImage, pathways } from './content';
+import { formatINR } from './pricing';
+import { usePackages } from './usePricing';
 import { projectId } from '../../supabase/client';
 
 const functionsBaseUrl = `https://${projectId}.supabase.co/functions/v1/make-server-cf230d31`;
 
 export function ContactPage() {
+  // /contact?plan=studio is what the pricing page links to, so the enquiry arrives
+  // with the package already named in the message (and in the admin enquiry).
+  const [searchParams] = useSearchParams();
+  const packages = usePackages();
+  const plan = packages.find((p) => p.id === searchParams.get('plan')) ?? null;
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [type, setType] = useState(pathways[0].title);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(
+    plan
+      ? `I'd like to book the ${plan.name} package (${formatINR(plan.price)} per project).\n\nProject details: `
+      : '',
+  );
   const [website, setWebsite] = useState(''); // honeypot - hidden from people
   const [status, setStatus] = useState<'idle' | 'sending' | 'done'>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +61,7 @@ export function ContactPage() {
       const res = await fetch(`${functionsBaseUrl}/public/contact`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, phone, projectType: type, message, website }),
+        body: JSON.stringify({ name, email, phone, projectType: type, plan: plan?.name || '', message, website }),
       });
       if (res.ok) {
         setStatus('done');
@@ -93,6 +105,17 @@ export function ContactPage() {
           <a className="nv-mail nv-ulink" href={`mailto:${SITE.email}`}>
             {SITE.email}
           </a>
+
+          {plan && status !== 'done' && (
+            <p className="nv-eyebrow nv-planchip">
+              <span>
+                Selected package · {plan.name} · {formatINR(plan.price)} per project
+              </span>
+              <SiteLink to="/pricing" className="nv-ulink">
+                Change
+              </SiteLink>
+            </p>
+          )}
 
           {status === 'done' ? (
             <div ref={thanksRef} tabIndex={-1} className="nv-msg nv-msg--ok" role="status" aria-live="polite" style={{ maxWidth: '34rem', fontSize: '1rem', outline: 'none' }}>

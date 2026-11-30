@@ -347,9 +347,22 @@ export async function savePartialFeatureState(modelId: string, patch: SavedFeatu
   }
 }
 
+// Demo viewers are not signed in, so the /api/scenes route is closed to them - the model's
+// saved edits travel inside the demo payload instead (see the server's buildDemoPayload and
+// DemoViewer.tsx, which stores them under this key for the tab).
+function readDemoSceneEdits(modelId: string): SceneEditsData | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(`naviz.demo.scene.${modelId}`);
+    return raw ? (JSON.parse(raw) as SceneEditsData) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadSceneEdits(modelId: string): Promise<SceneEditsData | null> {
   const accessToken = await getAccessToken();
-  if (!accessToken) return null;
+  if (!accessToken) return readDemoSceneEdits(modelId);
   try {
     const response = await fetch(`${functionsBaseUrl}/api/scenes/${encodeURIComponent(modelId)}`, {
       headers: { 'Authorization': `Bearer ${accessToken}` },

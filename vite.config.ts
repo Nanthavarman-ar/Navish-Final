@@ -41,7 +41,9 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 3000,
-      host: true,
+      // Loopback only: `true` binds 0.0.0.0, exposing the dev server to every
+      // device on the LAN. Use --host to opt in when testing on a phone.
+      host: '127.0.0.1',
       fs: {
         allow: ['.']
       },

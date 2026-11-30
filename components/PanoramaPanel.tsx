@@ -1,0 +1,230 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import type { Engine, Scene } from '@babylonjs/core';
+import { Camera, Eye, Loader2, Trash2, X } from 'lucide-react';
+import { Button } from './ui/button';
+import { showToast } from './utils/toast';
+import { usePanelStack } from '../hooks/usePanelStack';
+import PanoramaViewer from './PanoramaViewer';
+import { capturePanorama, type PanoramaView, type PanoramaViewMeta } from './utils/panorama';
+import { deletePanorama, fetchPanorama, listPanoramas, publishPanorama } from './BabylonWorkspace/panoramaRemote';
+
+interface PanoramaPanelProps {
+  engine: Engine | null;
+  scene: Scene | null;
+  modelId: string;
+  /** Capturing and saving is admin-only; clients just open what was published. */
+  isAdmin: boolean;
+  onClose: () => void;
+}
+
+/**
+ * 360° tour - capture viewpoints in the workspace, then look around inside them.
+ *
+ * A viewpoint is saved per model, so the client link can walk the same tour: the studio
+ * captures once from where the client should stand, and the client opens it on a phone
+ * and turns around, without a headset or a separate hosting account.
+ */
+export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose }: PanoramaPanelProps) {
+  const { ref: panelRef, style: panelStyle } = usePanelStack('top-right');
+  const [views, setViews] = useState<PanoramaViewMeta[]>([]);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [active, setActive] = useState<PanoramaView | null>(null);
+  // Faces captured in this session, so reopening a view you just shot needs no download.
+  const localViews = React.useRef(new Map<string, PanoramaView>());
+
+  useEffect(() => {
+    if (!modelId) return;
+    const controller = new AbortController();
+    listPanoramas(modelId, controller.signal)
+      .then((list) => setViews(list))
+      .catch(() => {
+        if (!controller.signal.aborted) setViews([]);
+      });
+    return () => controller.abort();
+  }, [modelId]);
+
+  const capture = useCallback(async () => {
+    if (!engine || !scene) {
+      showToast.error('No scene ready', 'Load a model first, then stand where the client should stand.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const view = await capturePanorama(engine, scene, name || `View ${views.length + 1}`);
+      localViews.current.set(view.id, view);
+      if (isAdmin && modelId) {
+        await publishPanorama(modelId, view);
+        setViews((prev) => [
+          ...prev,
+          { id: view.id, name: view.name, position: view.position, yawDeg: view.yawDeg, updatedAt: new Date().toISOString() },
+        ]);
+        showToast.success('360 view saved', 'Your client link can open this tour now.');
+      } else {
+        showToast.info('360 view captured', 'Preview only - sign in as an admin to save it to the client link.');
+      }
+      setName('');
+      setActive(view);
+    } catch (error) {
+      console.error('Panorama capture failed:', error);
+      showToast.error('Could not capture the view', error instanceof Error ? error.message : undefined);
+    } finally {
+      setBusy(false);
+    }
+  }, [engine, scene, name, views.length, isAdmin, modelId]);
+
+  const openView = useCallback(
+    async (id: string) => {
+      const local = localViews.current.get(id);
+      if (local) {
+        setActive(local);
+        return;
+      }
+      if (!modelId) return;
+      setLoadingId(id);
+      try {
+        const view = await fetchPanorama(modelId, id);
+        if (!view) {
+          showToast.error('That view could not be loaded');
+          return;
+        }
+        localViews.current.set(id, view);
+        setActive(view);
+      } catch (error) {
+        console.error('Panorama load failed:', error);
+        showToast.error('Could not open the 360 view', error instanceof Error ? error.message : undefined);
+      } finally {
+        setLoadingId(null);
+      }
+    },
+    [modelId],
+  );
+
+  const removeView = useCallback(
+    async (id: string) => {
+      if (!modelId) return;
+      if (!confirm('Remove this 360 viewpoint from the tour?')) return;
+      try {
+        await deletePanorama(modelId, id);
+        localViews.current.delete(id);
+        setViews((prev) => prev.filter((v) => v.id !== id));
+        showToast.success('Viewpoint removed');
+      } catch (error) {
+        showToast.error('Could not remove the viewpoint', error instanceof Error ? error.message : undefined);
+      }
+    },
+    [modelId],
+  );
+
+  return (
+    <>
+      <div
+        ref={panelRef}
+        style={panelStyle}
+        className="nz-toolcard fixed right-4 z-50 w-96 max-w-[92vw] max-h-[85vh] flex flex-col pointer-events-auto overflow-hidden"
+      >
+        <div className="nz-toolcard-head shrink-0">
+          <span className="nz-toolcard-title">
+            <span className="nz-toolcard-dot" /> 360° tour
+            <span className="nz-toolcard-hint">look around inside</span>
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 w-7 p-0 text-slate-400 hover:text-white"
+            onClick={onClose}
+            aria-label="Close 360 tour"
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-slate-200">
+          <p className="text-xs text-slate-400">
+            {isAdmin
+              ? 'Stand where the client should stand, capture that spot, and they can turn around inside it on a phone - no headset, no app. Saved views travel with the client link.'
+              : 'Pick a room below, then drag on the picture to look around - just like standing inside. Works on your phone, nothing to install.'}
+          </p>
+
+          {isAdmin ? (
+            <div className="space-y-2">
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={`View ${views.length + 1} (e.g. Living room)`}
+                className="w-full rounded-md border border-slate-600 bg-slate-900/70 px-2 py-1.5 text-sm text-white outline-hidden focus:border-cyan-400"
+              />
+              <Button
+                className="w-full bg-linear-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400"
+                disabled={busy}
+                onClick={() => void capture()}
+              >
+                {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Camera className="mr-2 h-4 w-4" />}
+                {busy ? 'Capturing six faces...' : 'Capture this view'}
+              </Button>
+              <p className="text-[11px] text-slate-500">
+                Move the camera to eye height first. The capture uses the current position and takes a second or two.
+              </p>
+            </div>
+          ) : null}
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] uppercase tracking-[0.16em] text-slate-500">
+              {isAdmin ? `Viewpoints (${views.length})` : 'Rooms & views'}
+            </p>
+            {views.length === 0 && (
+              <p className="rounded-md border border-slate-700 bg-slate-800/50 px-3 py-3 text-xs text-slate-400">
+                {isAdmin
+                  ? 'No 360 views published for this model yet.'
+                  : 'The 360° tour for this project is not ready yet - please check back, or ask us for a walkthrough.'}
+              </p>
+            )}
+            {views.map((view) => (
+              <div
+                key={view.id}
+                className="flex items-center justify-between gap-2 rounded-md border border-slate-700 bg-slate-800/50 px-2 py-1.5"
+              >
+                <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{view.name}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 text-[11px]"
+                  disabled={loadingId === view.id}
+                  onClick={() => void openView(view.id)}
+                >
+                  {loadingId === view.id ? (
+                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  ) : (
+                    <Eye className="mr-1 h-3 w-3" />
+                  )}
+                  Open
+                </Button>
+                {isAdmin && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 w-7 shrink-0 p-0 text-red-400 hover:text-red-300"
+                    onClick={() => void removeView(view.id)}
+                    aria-label={`Remove ${view.name}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {active && (
+        <PanoramaViewer
+          view={active}
+          views={views}
+          onNavigate={(id) => void openView(id)}
+          onClose={() => setActive(null)}
+        />
+      )}
+    </>
+  );
+}

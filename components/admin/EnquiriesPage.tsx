@@ -14,6 +14,7 @@ interface Enquiry {
   email: string;
   phone?: string;
   projectType?: string;
+  plan?: string;
   message: string;
   status: Status;
   createdAt: string;
@@ -137,6 +138,11 @@ export function EnquiriesPage() {
                     {e.projectType && (
                       <Badge variant="outline" className="border-slate-600 text-gray-400">
                         {e.projectType}
+                      </Badge>
+                    )}
+                    {e.plan && (
+                      <Badge variant="outline" className="border-red-400/50 text-red-300">
+                        {e.plan} package
                       </Badge>
                     )}
                   </div>

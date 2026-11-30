@@ -1,0 +1,739 @@
+/* ---------------------------------------------------------------------------
+   Naviz Workspace - glass shell
+   ---------------------------------------------------------------------------
+   A thin design layer for the 3D workspace only (nothing outside `.nz-ws` is
+   affected). The canvas stays full-bleed and every panel floats above it as a
+   translucent, blurred surface, so the scene - not the chrome - reads first.
+
+   Rules here deliberately target only *structural* surfaces (bar, drawer,
+   sheet, pill). Individual feature buttons keep their own Tailwind colours so
+   active/inactive states stay legible through the glass.
+--------------------------------------------------------------------------- */
+
+.nz-ws {
+  --nz-accent: #38bdf8;
+  --nz-accent-soft: rgba(56, 189, 248, 0.16);
+  --nz-glass: rgba(17, 24, 39, 0.46);
+  --nz-glass-strong: rgba(12, 18, 30, 0.66);
+  --nz-glass-border: rgba(255, 255, 255, 0.11);
+  --nz-glass-highlight: rgba(255, 255, 255, 0.22);
+  --nz-blur: 22px;
+  --nz-shadow: 0 18px 48px -12px rgba(0, 0, 0, 0.65), 0 2px 8px rgba(0, 0, 0, 0.35);
+
+  position: relative;
+  overflow: hidden;
+  color: #e8eef7;
+  background:
+    radial-gradient(1100px 700px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 62%),
+    radial-gradient(900px 620px at 108% 8%, rgba(167, 139, 250, 0.14), transparent 60%),
+    linear-gradient(180deg, #0b1220 0%, #0a0f1a 52%, #070b13 100%);
+}
+
+/* Shared glass recipe ------------------------------------------------ */
+.nz-glass {
+  background: var(--nz-glass);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(var(--nz-blur)) saturate(170%);
+  backdrop-filter: blur(var(--nz-blur)) saturate(170%);
+  box-shadow: var(--nz-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Top bar ------------------------------------------------------------
+   Slim, full-width, blurred. The old opaque `bg-gray-900 border-b` slab is
+   replaced by a hairline gradient so the bar reads as a floating layer. */
+.nz-ws .nz-topbar {
+  position: relative;
+  background: linear-gradient(180deg, rgba(13, 20, 33, 0.82) 0%, rgba(13, 20, 33, 0.62) 100%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.9);
+}
+.nz-ws .nz-topbar .bg-gray-900\/95,
+.nz-ws .nz-topbar [class*="bg-gray-900"] {
+  background-color: transparent !important;
+}
+.nz-ws .nz-topbar .shimmer-line {
+  background: linear-gradient(
+    90deg,
+    rgba(56, 189, 248, 0) 0%,
+    rgba(56, 189, 248, 0.55) 50%,
+    rgba(56, 189, 248, 0) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer-sweep 7s linear infinite;
+}
+
+/* One row on every width: the bar scrolls horizontally instead of wrapping into a
+   second mostly-empty row that eats ~50px of canvas height on narrow screens. */
+.nz-ws .nz-bar-row {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.nz-ws .nz-bar-row::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+/* Tools drawer -------------------------------------------------------
+   Floats over the canvas instead of pushing it, so opening tools never
+   resizes (and forces a Babylon engine resize) the 3D view. */
+.nz-ws .nz-drawer {
+  top: 12px;
+  bottom: 12px;
+  left: 12px;
+  height: auto;
+  width: min(320px, calc(100vw - 24px));
+  max-width: none;
+  border-radius: 20px;
+  background: linear-gradient(180deg, rgba(20, 28, 43, 0.72) 0%, rgba(11, 17, 28, 0.78) 100%);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(26px) saturate(175%);
+  backdrop-filter: blur(26px) saturate(175%);
+  box-shadow: var(--nz-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+/* Inner opaque slabs -> translucent so the blur shows through */
+.nz-ws .nz-drawer .bg-gray-900,
+.nz-ws .nz-drawer .bg-gray-950,
+.nz-ws .nz-drawer .bg-background,
+.nz-ws .nz-drawer [class*="bg-gray-900"],
+.nz-ws .nz-drawer [class*="bg-gray-950"] {
+  background-color: transparent !important;
+}
+.nz-ws .nz-drawer [class*="bg-gray-800/90"],
+.nz-ws .nz-drawer [class*="bg-gray-800/80"] {
+  background-color: rgba(255, 255, 255, 0.035) !important;
+}
+.nz-ws .nz-drawer header {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+/* Softer inner scrollbar so the panel edge stays clean */
+.nz-ws .nz-drawer ::-webkit-scrollbar { width: 8px; height: 8px; }
+.nz-ws .nz-drawer ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+.nz-ws .nz-drawer ::-webkit-scrollbar-track { background: transparent; }
+
+/* Bottom sheet -------------------------------------------------------- */
+.nz-ws .nz-sheet {
+  margin: 10px 12px 12px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(18, 26, 40, 0.78) 0%, rgba(11, 16, 26, 0.86) 100%);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: var(--nz-shadow);
+}
+.nz-ws .nz-sheet .bg-background,
+.nz-ws .nz-sheet [class*="bg-background"] {
+  background-color: transparent !important;
+}
+.nz-ws .nz-sheet [class*="border-t"] { border-top-color: transparent !important; }
+
+/* Floating pill (Fit / Set / Flip, selected-object toolbar) ----------- */
+.nz-ws .nz-pill {
+  border-radius: 999px;
+  padding: 4px;
+  background: var(--nz-glass-strong);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: 0 10px 26px -10px rgba(0, 0, 0, 0.7);
+}
+.nz-ws .nz-pill button {
+  border-radius: 999px;
+  color: #dbe6f5;
+}
+.nz-ws .nz-pill button:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+/* Units / Offers panel ----------------------------------------------- */
+.nz-ws .nz-units-toggle {
+  background: var(--nz-glass-strong);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.75);
+}
+.nz-ws .nz-units-toggle:hover { background: rgba(30, 41, 59, 0.72); }
+
+.nz-ws .nz-units-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(320px, calc(100vw - 24px));
+  max-height: calc(100% - 12px);
+  border-radius: 18px;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(20, 28, 43, 0.78) 0%, rgba(11, 17, 28, 0.86) 100%);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  backdrop-filter: blur(24px) saturate(175%);
+  box-shadow: var(--nz-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.nz-ws .nz-units-tab { background: rgba(255, 255, 255, 0.04); border: 1px solid transparent; }
+.nz-ws .nz-units-tab.is-active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.nz-ws .nz-unit-card {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.nz-ws .nz-unit-card:hover { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.16); }
+.nz-ws .nz-unit-card.is-selected {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.nz-ws .nz-units-detail {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(9, 14, 24, 0.7);
+}
+
+/* Floor picker (Choose your floor) ------------------------------------ */
+.nz-ws .nz-floor-toggle {
+  background: var(--nz-glass-strong);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.75);
+}
+.nz-ws .nz-floor-toggle:hover { background: rgba(30, 41, 59, 0.72); }
+
+.nz-ws .nz-floor-card {
+  border-radius: 18px;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(20, 28, 43, 0.82) 0%, rgba(11, 17, 28, 0.88) 100%);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  backdrop-filter: blur(24px) saturate(175%);
+  box-shadow: var(--nz-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.nz-ws .nz-floor-row {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.nz-ws .nz-floor-row:hover { background: rgba(255, 255, 255, 0.08); }
+.nz-ws .nz-floor-row.is-active {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+/* Compact admin editor inputs (Units panel) */
+.nz-ws .nz-input {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: #e8eef7;
+  outline: none;
+}
+.nz-ws .nz-input:focus { border-color: rgba(56, 189, 248, 0.55); }
+.nz-ws .nz-input::placeholder { color: rgba(255, 255, 255, 0.35); }
+.nz-ws .nz-input option { background: #0f1724; color: #e8eef7; }
+
+/* Edge tabs that re-open a hidden panel ------------------------------- */
+.nz-ws .nz-edge-tab {
+  background: var(--nz-glass-strong) !important;
+  border-color: var(--nz-glass-border) !important;
+  color: #9fb3cc !important;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.7);
+}
+.nz-ws .nz-edge-tab:hover { color: #fff !important; }
+
+/* Accent focus ring for keyboard users, matching the glass palette */
+.nz-ws :where(button, [role="button"], input, select, a):focus-visible {
+  outline: 2px solid var(--nz-accent);
+  outline-offset: 2px;
+}
+
+/* Respect the OS "reduce transparency" style preference */
+@media (prefers-reduced-transparency: reduce) {
+  .nz-ws .nz-topbar,
+  .nz-ws .nz-drawer,
+  .nz-ws .nz-sheet,
+  .nz-ws .nz-pill {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: #101826;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Control surfaces: view modes, tool tiles, camera dock, measure card, XR
+   ---------------------------------------------------------------------------
+   These keep the same click handlers and props as before - only the surface,
+   the label and the on/off signal changed, so a tool reads as "wired" instead
+   of as a loose icon.
+--------------------------------------------------------------------------- */
+
+/* View-mode segmented control (Walk / Orbit / Dollhouse | VR / On site) */
+.nz-ws .nz-seg {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.nz-ws .nz-seg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #a9bbd2;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.nz-ws .nz-seg-item:hover { color: #fff; background: rgba(255, 255, 255, 0.07); }
+.nz-ws .nz-seg-item.is-on {
+  color: #e8f6ff;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.32), rgba(56, 189, 248, 0.15));
+  border-color: rgba(56, 189, 248, 0.5);
+  box-shadow: 0 6px 16px -9px rgba(56, 189, 248, 0.85);
+}
+.nz-ws .nz-seg-div {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.nz-ws .nz-seg--compact .nz-seg-label { display: none; }
+@media (min-width: 1180px) {
+  .nz-ws .nz-seg--compact .nz-seg-label { display: inline; }
+}
+
+/* Tool tile in the Features drawer: icon + name + explicit on/off */
+.nz-ws .nz-feat-wrap { position: relative; }
+.nz-ws .nz-feat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.035);
+  color: #b9c9dd;
+  text-align: left;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.nz-ws .nz-feat:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+.nz-ws .nz-feat.is-on {
+  color: #eaf6ff;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.2), rgba(56, 189, 248, 0.07));
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.nz-ws .nz-feat-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #9fb3cc;
+}
+.nz-ws .nz-feat.is-on .nz-feat-icon { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+.nz-ws .nz-feat-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.nz-ws .nz-feat-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nz-ws .nz-feat-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.42);
+}
+.nz-ws .nz-feat-state { font-weight: 600; }
+.nz-ws .nz-feat.is-on .nz-feat-state { color: #7dd3fc; }
+.nz-ws .nz-feat-key,
+.nz-ws .nz-dock-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  line-height: 1.4;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  color: #cfe3f7;
+}
+.nz-ws .nz-feat-imp { font-variant-numeric: tabular-nums; font-weight: 600; }
+.nz-ws .nz-feat-led {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+.nz-ws .nz-feat.is-on .nz-feat-led {
+  background: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+}
+.nz-ws .nz-feat-hide {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #0d1421;
+  color: rgba(255, 255, 255, 0.55);
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+.nz-ws .nz-feat-wrap:hover .nz-feat-hide,
+.nz-ws .nz-feat-hide.is-always,
+.nz-ws .nz-feat-hide:focus-visible { opacity: 1; }
+.nz-ws .nz-feat-hide:hover { color: #fff; }
+
+/* Camera dock (Fit / Set home / Flip | Measure) */
+.nz-ws .nz-dock {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 6px 5px 10px;
+  border-radius: 14px;
+  background: var(--nz-glass-strong);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: 0 14px 32px -16px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.nz-ws .nz-dock-title {
+  margin-right: 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.4);
+}
+.nz-ws .nz-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #c6d6e8;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.nz-ws .nz-dock-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.09); }
+.nz-ws .nz-dock-btn.is-on {
+  color: #e8f6ff;
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.nz-ws .nz-dock-sep { width: 1px; height: 18px; margin: 0 6px; background: rgba(255, 255, 255, 0.14); }
+.nz-ws .nz-dock-btn.is-on .nz-dock-key { background: rgba(0, 0, 0, 0.25); }
+
+/* Measure tape card */
+.nz-ws .nz-toolcard {
+  border-radius: 16px;
+  color: #e8eef7;
+  background: linear-gradient(180deg, rgba(18, 26, 40, 0.88) 0%, rgba(11, 16, 26, 0.93) 100%);
+  border: 1px solid var(--nz-glass-border);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  backdrop-filter: blur(24px) saturate(175%);
+  box-shadow: var(--nz-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.nz-ws .nz-toolcard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.nz-ws .nz-toolcard-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.nz-ws .nz-toolcard-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+}
+.nz-ws .nz-toolcard-hint {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+/* VR / AR quick entry buttons (bottom-right of the canvas) */
+.nz-ws .nz-xr-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--nz-glass-border);
+  background: var(--nz-glass-strong);
+  color: #dfe9f5;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: 0 14px 30px -16px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.nz-ws .nz-xr-btn:hover {
+  color: #fff;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.16);
+}
+.nz-ws .nz-xr-btn.is-on {
+  color: #fff;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.34), rgba(56, 189, 248, 0.18));
+  border-color: rgba(56, 189, 248, 0.6);
+}
+.nz-ws .nz-xr-btn.is-unsupported { opacity: 0.65; }
+@media (max-width: 640px) {
+  .nz-ws .nz-xr-btn { height: 38px; padding: 0 12px; }
+}
+
+/* Quick-access tiles (Core Tools / Simulations in the drawer header) */
+.nz-ws .nz-quick {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 8px 4px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.035);
+  color: #a9bbd2;
+  font-size: 11px;
+  font-weight: 500;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.nz-ws .nz-quick:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+.nz-ws .nz-quick.is-on {
+  color: #eaf6ff;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.2), rgba(56, 189, 248, 0.06));
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.nz-ws .nz-quick svg { color: #9fb3cc; }
+.nz-ws .nz-quick.is-on svg { color: #7dd3fc; }
+.nz-ws .nz-quick-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.1;
+}
+.nz-ws .nz-quick.is-on::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+}
+
+/* Keep the camera dock inside a phone screen: icons only, labels in the tooltip */
+@media (max-width: 640px) {
+  .nz-ws .nz-dock { padding: 4px 5px; gap: 0; }
+  .nz-ws .nz-dock-title { display: none; }
+  .nz-ws .nz-dock-btn { padding: 0 8px; }
+  .nz-ws .nz-dock-btn span { display: none; }
+  .nz-ws .nz-dock-key { display: none; }
+  .nz-ws .nz-dock-sep { margin: 0 3px; }
+}
+
+/* ---------- Guided first-run tour ---------- */
+/* One short path through a big UI: look around -> pick a unit -> walk/measure. The
+   spotlight is a single dimming mask with a cut-out, so the card points at the real
+   control instead of describing it. */
+.nz-tour {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+}
+.nz-tour__veil {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 11, 16, 0.62);
+}
+.nz-tour__spot {
+  position: absolute;
+  border-radius: 14px;
+  background: transparent;
+  box-shadow:
+    0 0 0 9999px rgba(8, 11, 16, 0.62),
+    0 0 0 1.5px rgba(56, 189, 248, 0.9),
+    0 0 28px rgba(56, 189, 248, 0.35);
+  transition: top 0.18s ease, left 0.18s ease, width 0.18s ease, height 0.18s ease;
+}
+.nz-tour__card {
+  position: absolute;
+  pointer-events: auto;
+  padding: 15px 16px 13px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(12, 17, 25, 0.94);
+  color: #e5eaf2;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+}
+.nz-tour__x {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  padding: 4px;
+  border-radius: 8px;
+  color: rgba(226, 232, 240, 0.55);
+}
+.nz-tour__x:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+.nz-tour__count {
+  display: block;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #38bdf8;
+}
+.nz-tour__title {
+  margin: 6px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.nz-tour__body {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: rgba(226, 232, 240, 0.78);
+}
+.nz-tour__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 13px;
+}
+.nz-tour__dots {
+  display: flex;
+  gap: 5px;
+}
+.nz-tour__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+.nz-tour__dot.is-on {
+  background: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+}
+.nz-tour__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.nz-tour__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(226, 232, 240, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+}
+.nz-tour__btn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.09);
+}
+.nz-tour__btn--primary {
+  color: #04101d;
+  font-weight: 600;
+  border-color: transparent;
+  background: #38bdf8;
+}
+.nz-tour__btn--primary:hover {
+  color: #04101d;
+  background: #7dd3fc;
+}
+
+@media (max-width: 640px) {
+  /* Full-width sheet under the top bar: the bottom of a phone screen is where the camera
+     dock and the VR/AR buttons live, so a card parked there would cover the very control
+     the last step points at. */
+  .nz-tour__card {
+    top: 56px !important;
+    left: 10px !important;
+    right: 10px;
+    bottom: auto;
+    width: auto !important;
+  }
+}

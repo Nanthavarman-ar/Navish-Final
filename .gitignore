@@ -17,6 +17,10 @@ out/
 .env.test.local
 .env.production.local
 .env.staging.local
+# The non-local variants were previously committed; keep only the *.example template.
+.env.production
+.env.staging
+.env.development
 
 # Testing
 coverage/
@@ -110,6 +114,14 @@ dist
 # Temporary folders
 tmp/
 temp/
+
+# Local scratch files, screenshots and old project copies (kept on disk, never committed)
+_tmp_*
+immersive-web-emulator/
+_archive/navish-final-ah/
+/workspace-floor-picker.png
+/workspace-units-inr.png
+/ref-videos-sheet.png
 
 # CI/CD
 .github/

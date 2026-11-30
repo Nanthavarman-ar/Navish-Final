@@ -665,15 +665,12 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
     a.download = `measurements-${new Date().toISOString().split('T')[0]}.json`;
     a.click();
   };
-
   return (
-    <div className="text-slate-100 flex flex-col gap-2">
-      {/* Controls */}
-      <div className="mb-4">
-        <div className="mb-2">
-          <label htmlFor="measurement-type" className="block text-xs text-slate-400 mb-1">
-            Measurement Type
-          </label>
+    <div className="flex flex-col gap-3 text-slate-100">
+      {/* Mode + unit */}
+      <div className="grid grid-cols-2 gap-2">
+        <label className="flex min-w-0 flex-col gap-1">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">Measure</span>
           <select
             id="measurement-type"
             value={measurementMode}
@@ -681,202 +678,196 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
               setMeasurementMode(e.target.value as any);
               clearAllMeasurements();
             }}
-            className="w-full p-1 bg-slate-600 border border-slate-500 rounded text-slate-100 text-xs"
+            className="h-9 w-full rounded-lg border border-white/10 bg-white/5 px-2 text-xs text-slate-100 outline-none transition-colors focus:border-[#38bdf8]/60 [&>option]:bg-[#0f1724] [&>option]:text-slate-100"
           >
-          <option value="distance">Distance</option>
-          <option value="area">Area</option>
-          <option value="angle">Angle</option>
-          <option value="length">Length</option>
-          <option value="breadth">Breadth</option>
-          <option value="depth">Depth</option>
-          <option value="volume">Volume</option>
-          <option value="circumference">Circumference</option>
-          <option value="radius">Radius</option>
-        </select>
-        </div>
+            <option value="distance">Distance</option>
+            <option value="area">Area</option>
+            <option value="angle">Angle</option>
+            <option value="length">Length</option>
+            <option value="breadth">Breadth</option>
+            <option value="depth">Depth</option>
+            <option value="volume">Volume</option>
+            <option value="circumference">Circumference</option>
+            <option value="radius">Radius</option>
+          </select>
+        </label>
 
-        <div className="mb-2">
-          <label htmlFor="unit-select" className="block text-xs text-slate-400 mb-1">
-            Display Unit
-          </label>
+        <label className="flex min-w-0 flex-col gap-1">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">Unit</span>
           <select
             id="unit-select"
             value={unit}
             onChange={(e) => setUnit(e.target.value as any)}
-            className="w-full p-2 bg-slate-600 border border-slate-500 rounded text-slate-100 text-xs"
+            className="h-9 w-full rounded-lg border border-white/10 bg-white/5 px-2 text-xs text-slate-100 outline-none transition-colors focus:border-[#38bdf8]/60 [&>option]:bg-[#0f1724] [&>option]:text-slate-100"
           >
             <option value="meters">Meters (m)</option>
             <option value="mm">Millimeters (mm)</option>
             <option value="feet">Feet (ft)</option>
             <option value="inches">Inches (in)</option>
           </select>
-        </div>
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <label className="text-xs text-slate-400">Auto Snap to vertices</label>
-          <button
-            type="button"
-            onClick={() => setAutoSnap(!autoSnap)}
-            className={`px-3 py-1 rounded text-xs font-medium ${autoSnap ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-slate-400'}`}
-          >
-            {autoSnap ? 'ON' : 'OFF'}
-          </button>
-        </div>
-        <div className="mb-2">
-          <label htmlFor="scale-select" className="block text-xs text-slate-400 mb-1">
-            Scene scale (1 unit = ?)
-          </label>
+        </label>
+      </div>
+
+      {/* Snapping + scene scale */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setAutoSnap(!autoSnap)}
+          aria-pressed={autoSnap}
+          className={`flex h-9 items-center justify-between gap-2 rounded-lg border px-2.5 text-xs transition-colors ${
+            autoSnap
+              ? 'border-[#38bdf8]/50 bg-[#38bdf8]/15 text-[#dff3ff]'
+              : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
+          }`}
+          title="Snap picked points to mesh vertices"
+        >
+          <span className="truncate">Snap</span>
+          <span className={`h-4 w-7 shrink-0 rounded-full p-0.5 transition-colors ${autoSnap ? 'bg-[#38bdf8]' : 'bg-white/20'}`}>
+            <span className={`block h-3 w-3 rounded-full bg-white transition-transform ${autoSnap ? 'translate-x-3' : ''}`} />
+          </span>
+        </button>
+
+        <label className="flex min-w-0 flex-col gap-1">
+          <span className="sr-only">Scene scale</span>
           <select
             id="scale-select"
             value={sceneScale}
             onChange={(e) => setSceneScale(parseFloat(e.target.value))}
-            className="w-full p-2 bg-slate-600 border border-slate-500 rounded text-slate-100 text-xs"
+            className="h-9 w-full rounded-lg border border-white/10 bg-white/5 px-2 text-xs text-slate-100 outline-none transition-colors focus:border-[#38bdf8]/60 [&>option]:bg-[#0f1724] [&>option]:text-slate-100"
+            title="How large one scene unit is"
           >
             <option value={1}>1 unit = 1 m</option>
             <option value={0.01}>1 unit = 1 cm</option>
             <option value={0.001}>1 unit = 1 mm</option>
           </select>
-        </div>
-
-        <div className="flex gap-1 mb-2">
-          <button
-            onClick={() => completeMeasurement(currentPoints)}
-            disabled={!isMeasuring || currentPoints.length < getMinPointsForMode(measurementMode)}
-            className={`flex-1 px-1.5 py-1.5 border-0 rounded text-white text-xs ${
-              isMeasuring && currentPoints.length >= getMinPointsForMode(measurementMode)
-                ? 'bg-emerald-500 cursor-pointer opacity-100'
-                : 'bg-emerald-500 cursor-not-allowed opacity-50'
-            }`}
-          >
-            Complete
-          </button>
-
-          <button
-            onClick={clearAllMeasurements}
-            className="flex-1 px-1.5 py-1.5 bg-red-500 border-0 rounded text-white text-xs cursor-pointer"
-          >
-            Clear All
-          </button>
-        </div>
-
-        {measurements.length > 0 && (
-          <button
-            onClick={exportMeasurements}
-            className="w-full px-1.5 py-1.5 bg-blue-500 border-0 rounded text-white text-xs cursor-pointer"
-          >
-            Export Measurements
-          </button>
-        )}
+        </label>
       </div>
 
-      {/* Hover - object identification + snap type (SketchUp-style) */}
-      {hoverInfo && (
-        <div className="mb-3 px-3 py-2 bg-slate-700/90 rounded border border-emerald-500/50 text-xs">
-          <div className="font-semibold text-emerald-400">{hoverInfo.name}</div>
-          <div className="text-slate-300">{hoverInfo.position}</div>
-          {hoverInfo.snapType && (
-            <div className="text-amber-400 mt-0.5">Snap: {hoverInfo.snapType}</div>
-          )}
-        </div>
+      {/* Actions */}
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => completeMeasurement(currentPoints)}
+          disabled={!isMeasuring || currentPoints.length < getMinPointsForMode(measurementMode)}
+          className="h-9 flex-1 rounded-lg bg-[#38bdf8] text-[11px] font-semibold uppercase tracking-[0.08em] text-[#06121d] transition-colors hover:bg-[#7dd3fc] disabled:cursor-not-allowed disabled:border disabled:border-white/10 disabled:bg-white/5 disabled:text-slate-500"
+        >
+          Complete
+        </button>
+        <button
+          type="button"
+          onClick={clearAllMeasurements}
+          className="h-9 rounded-lg border border-white/12 bg-white/5 px-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-300 transition-colors hover:border-red-400/50 hover:text-red-200"
+        >
+          Clear all
+        </button>
+      </div>
+
+      {measurements.length > 0 && (
+        <button
+          type="button"
+          onClick={exportMeasurements}
+          className="h-9 w-full rounded-lg border border-white/10 bg-white/5 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          Export measurements
+        </button>
       )}
-      {/* Live preview distance (SketchUp-style) */}
+
+      {/* Live readout while dragging a second point */}
       {livePreview && (
-        <div className="mb-3 px-3 py-2 bg-amber-900/60 rounded border border-amber-500/70 text-sm font-mono text-amber-300">
+        <div className="rounded-xl border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-3 py-2 font-mono text-lg font-semibold tracking-wide text-[#bae6fd]">
           {livePreview}
         </div>
       )}
-      {/* Status */}
-      <div className="mb-4 p-2 bg-slate-600 rounded text-xs">
-        <div className="mb-1">
-          <strong>Status:</strong> {isActive ? 'Active' : 'Inactive'}
+
+      {hoverInfo && (
+        <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
+          <div className="truncate font-semibold text-[#bae6fd]">{hoverInfo.name}</div>
+          <div className="text-slate-400">{hoverInfo.position}</div>
+          {hoverInfo.snapType && <div className="mt-0.5 text-amber-300">Snap: {hoverInfo.snapType}</div>}
         </div>
-        <div className="mb-1">
-          <strong>Mode:</strong> {measurementMode}
-        </div>
-        <div className="mb-1">
-          <strong>Points:</strong> {currentPoints.length}
-        </div>
-        {isMeasuring && (
-          <div className="text-emerald-500">
-            Click to add more points or "Complete" to finish
-          </div>
-        )}
+      )}
+
+      {/* Status chips */}
+      <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold uppercase tracking-[0.06em]">
+        <span
+          className={`rounded-full border px-2 py-0.5 ${
+            isActive
+              ? 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300'
+              : 'border-white/10 bg-white/5 text-slate-400'
+          }`}
+        >
+          {isActive ? 'Active' : 'Inactive'}
+        </span>
+        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-slate-400">{measurementMode}</span>
+        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-slate-400">
+          {currentPoints.length} point{currentPoints.length === 1 ? '' : 's'}
+        </span>
       </div>
 
       {/* Instructions */}
-      <div className="mb-4 p-2 bg-slate-600 rounded text-xs text-slate-400">
-        <div className="mb-1"><strong>Instructions:</strong></div>
-        {measurementMode === 'distance' && (
-          <div>Click two points to measure distance</div>
-        )}
-        {measurementMode === 'area' && (
-          <div>Click multiple points to define area, then complete</div>
-        )}
-        {measurementMode === 'angle' && (
-          <div>Click three points to measure angle at middle point</div>
-        )}
+      <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-300">
+        <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">How to measure</div>
+        {measurementMode === 'distance' && <div>Click two points to measure the distance.</div>}
+        {measurementMode === 'area' && <div>Click around the outline, then Complete to get the area.</div>}
+        {measurementMode === 'angle' && <div>Click three points - the angle is read at the middle one.</div>}
         {(measurementMode === 'length' || measurementMode === 'breadth' || measurementMode === 'depth') && (
-          <div>Click two points to measure {measurementMode}</div>
+          <div>Click two points to measure the {measurementMode}.</div>
         )}
         {(measurementMode === 'circumference' || measurementMode === 'radius') && (
-          <div>Click center point and edge point to measure {measurementMode}</div>
+          <div>Click the center, then a point on the edge.</div>
         )}
-        {measurementMode === 'volume' && (
-          <div>Click 8 points to define bounding box volume, then complete</div>
-        )}
-        {currentPoints.length > 0 && (
-          <div className="mt-1 text-amber-400">Press Esc to undo the last point</div>
-        )}
+        {measurementMode === 'volume' && <div>Click 8 corners, then Complete to get the volume.</div>}
+        {currentPoints.length > 0 && <div className="mt-1 text-amber-300">Press Esc to undo the last point.</div>}
       </div>
 
-      {/* Measurements List */}
-      <div className="flex-1 min-h-0 overflow-y-auto border border-slate-600 rounded">
+      {/* Results */}
+      <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-white/10">
         {measurements.length === 0 ? (
-          <div className="p-4 text-center text-slate-400 text-xs">
-            No measurements yet
+          <div className="px-3 py-6 text-center text-xs text-slate-500">
+            No measurements yet - click two points in the scene.
           </div>
         ) : (
           measurements.map((measurement) => (
             <div
               key={measurement.id}
-              className="p-2 border-b border-slate-600 text-xs"
+              className="flex items-center gap-3 border-b border-white/[0.06] px-3 py-2 text-xs last:border-0"
             >
-              <div className="flex justify-between items-center mb-1">
-                <span className="font-bold text-blue-500">
-                  {measurement.type.toUpperCase()}
-                </span>
-                <button
-                  onClick={() => deleteMeasurement(measurement.id)}
-                  className="px-1.5 py-0.5 bg-red-500 border-0 rounded text-white text-xs cursor-pointer"
-                >
-                  ×
-                </button>
+              <div className="min-w-0 flex-1">
+                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
+                  {measurement.type}
+                </div>
+                <div className="font-mono text-sm font-semibold text-[#bae6fd]" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {formatValue(measurement)}
+                </div>
+                <div className="text-[10px] text-slate-500">{measurement.points.length} points</div>
               </div>
-
-              <div className="text-base font-bold text-emerald-400 tracking-wide" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {formatValue(measurement)}
-              </div>
-
-              <div className="text-slate-400 text-xs mt-0.5">
-                Points: {measurement.points.length}
-              </div>
+              <button
+                type="button"
+                onClick={() => deleteMeasurement(measurement.id)}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 text-slate-400 transition-colors hover:border-red-400/50 hover:text-red-300"
+                aria-label={`Delete ${measurement.type} measurement`}
+              >
+                ×
+              </button>
             </div>
           ))
         )}
       </div>
 
-      {/* Summary */}
+      {/* Totals */}
       {measurements.length > 0 && (
-        <div className="mt-3 p-2 bg-slate-600 rounded text-xs">
-          <div><strong>Total Measurements:</strong> {measurements.length}</div>
-          <div><strong>Distances:</strong> {measurements.filter(m => m.type === 'distance').length}</div>
-          <div><strong>Areas:</strong> {measurements.filter(m => m.type === 'area').length}</div>
-          <div><strong>Angles:</strong> {measurements.filter(m => m.type === 'angle').length}</div>
-          <div><strong>Lengths:</strong> {measurements.filter(m => m.type === 'length').length}</div>
-          <div><strong>Breadths:</strong> {measurements.filter(m => m.type === 'breadth').length}</div>
-          <div><strong>Depths:</strong> {measurements.filter(m => m.type === 'depth').length}</div>
-          <div><strong>Volumes:</strong> {measurements.filter(m => m.type === 'volume').length}</div>
-          <div><strong>Circumferences:</strong> {measurements.filter(m => m.type === 'circumference').length}</div>
-          <div><strong>Radii:</strong> {measurements.filter(m => m.type === 'radius').length}</div>
+        <div className="flex flex-wrap gap-1.5 text-[10px] uppercase tracking-[0.06em] text-slate-400">
+          <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-slate-300">
+            {measurements.length} total
+          </span>
+          {(['distance', 'area', 'angle', 'length', 'breadth', 'depth', 'volume', 'circumference', 'radius'] as const)
+            .map((type) => ({ type, count: measurements.filter((m) => m.type === type).length }))
+            .filter((entry) => entry.count > 0)
+            .map(({ type, count }) => (
+              <span key={type} className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5">
+                {type} {count}
+              </span>
+            ))}
         </div>
       )}
     </div>

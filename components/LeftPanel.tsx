@@ -5,12 +5,14 @@ import { CardHeader, CardTitle } from './ui/card';
 import { Input } from './ui/input';
 import { Button } from './ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuCheckboxItem, DropdownMenuSeparator } from './ui/dropdown-menu';
-import { Search, X, ChevronLeft, ChevronDown, ChevronRight, MoreVertical, CloudRain, Droplet, Wind, Sun, MapPin, Ruler, Palette, Settings, Layers, Eye, EyeOff, Gauge } from 'lucide-react';
+import { Search, X, ChevronLeft, ChevronDown, ChevronRight, MoreVertical, CloudRain, Droplet, Wind, Sun, MapPin, Ruler, Palette, Settings, Layers, Eye, EyeOff, Gauge, FileImage, Camera } from 'lucide-react';
 import FeatureButton from './FeatureButton';
 
 const CORE_TOOLS = [
   { id: 'showMinimap', name: 'Minimap', icon: MapPin },
   { id: 'showMeasurementTool', name: 'Measure', icon: Ruler },
+  { id: 'showSitePlan', name: 'Site plan', icon: FileImage },
+  { id: 'showPanoramaTour', name: '360° tour', icon: Camera },
   { id: 'showMaterialEditor', name: 'Material', icon: Palette },
   { id: 'showPropertyInspector', name: 'Inspector', icon: Settings },
   { id: 'showSceneBrowser', name: 'Scene', icon: Layers },
@@ -59,7 +61,22 @@ interface LeftPanelProps {
   onClose: () => void;
   aiManagerRef?: React.RefObject<any>;
   bimManagerRef?: React.RefObject<any>;
+  /** Clients get only the sales-facing tools (plot map, 360 tour) - no pro toolkit. */
+  isAdmin?: boolean;
 }
+
+// Buyer-friendly wording for the tools a client is allowed to see - written for someone
+// buying a plot or a home, not for the studio.
+const CLIENT_FEATURE_COPY: Record<string, { name: string; description: string }> = {
+  showSitePlan: {
+    name: 'Plots',
+    description: 'Tap any plot on the layout to see its size, price and whether it is still available',
+  },
+  showPanoramaTour: {
+    name: '360° tour',
+    description: 'Look around inside the rooms on your phone - drag to turn, tap a name to move to another room',
+  },
+};
 
 const LeftPanel: React.FC<LeftPanelProps> = ({
   featureCategories,
@@ -71,7 +88,8 @@ const LeftPanel: React.FC<LeftPanelProps> = ({
   onToggleAllCategories,
   onSearchChange,
   onFeatureToggle,
-  onClose
+  onClose,
+  isAdmin = true
 }) => {
   const [localSearchTerm, setLocalSearchTerm] = useState(searchTerm);
   const [showPerformance, setShowPerformance] = useState(false);
@@ -121,17 +139,21 @@ const LeftPanel: React.FC<LeftPanelProps> = ({
       const activeCount = categoryFeatures.filter(f => activeFeatures.has(f.id)).length;
 
       categoryMap[categoryKey] = {
-        name: categoryKey.charAt(0).toUpperCase() + categoryKey.slice(1),
+        // "Core Workspace" means nothing to a buyer - name their one category plainly.
+        name:
+          !isAdmin && categoryKey.toLowerCase() === 'core workspace'
+            ? 'Site & tour'
+            : categoryKey.charAt(0).toUpperCase() + categoryKey.slice(1),
         count: categoryFeatures.length,
         activeCount,
         color: getCategoryColor(categoryKey),
         priority: getCategoryPriority(categoryKey),
-        description: getCategoryDescription(categoryKey)
+        description: getCategoryDescription(categoryKey, !isAdmin)
       };
     });
 
     return categoryMap;
-  }, [featureCategories, activeFeatures]);
+  }, [featureCategories, activeFeatures, isAdmin]);
 
   const isSearching = localSearchTerm.trim().length > 0;
 
@@ -187,7 +209,7 @@ const LeftPanel: React.FC<LeftPanelProps> = ({
       animate={{ x: 0, opacity: 1 }}
       exit={{ x: -320, opacity: 0 }}
       transition={{ duration: 0.3, ease: "easeOut" }}
-      className="absolute inset-y-0 left-0 z-30 w-[85vw] max-w-[320px] sm:relative sm:z-auto sm:w-80 sm:max-w-none h-full bg-gray-900 border-r border-gray-700 flex flex-col text-white overflow-hidden pointer-events-auto shadow-2xl sm:shadow-none"
+      className="nz-drawer absolute left-0 top-0 bottom-0 z-30 flex flex-col text-white overflow-hidden pointer-events-auto"
     >
       <div className="ambient-glow" aria-hidden><span className="ambient-glow-blob" /></div>
       {/* Header - relative z-10 so buttons stay above any overflow content */}
@@ -271,23 +293,23 @@ const LeftPanel: React.FC<LeftPanelProps> = ({
         {/* Core Tools / Simulations - always-visible quick access, but hidden while
             searching so they don't push the actual matching results (rendered further
             down in the scrollable Tool Categories list) below the fold. */}
-        {!isSearching && (
+        {!isSearching && isAdmin && (
           <>
             <div className="mt-3 pt-3 border-t border-gray-700">
               <div className="text-xs font-medium text-gray-400 mb-2">Core Tools</div>
               <div className="grid grid-cols-3 gap-2">
                 {CORE_TOOLS.map(({ id, name, icon: Icon }) => (
-                  <Button
+                  <button
                     key={id}
-                    size="sm"
-                    variant={activeFeatures.has(id) ? 'default' : 'outline'}
-                    className="h-11 px-2 text-xs flex-col gap-1"
+                    type="button"
                     onClick={() => onFeatureToggle(id, !activeFeatures.has(id))}
+                    aria-pressed={activeFeatures.has(id)}
                     title={name}
+                    className={`nz-quick ${activeFeatures.has(id) ? 'is-on' : ''}`}
                   >
                     <Icon className="w-4 h-4" />
-                    {name}
-                  </Button>
+                    <span className="nz-quick-name">{name}</span>
+                  </button>
                 ))}
               </div>
             </div>
@@ -296,17 +318,17 @@ const LeftPanel: React.FC<LeftPanelProps> = ({
               <div className="text-xs font-medium text-gray-400 mb-2">Simulations</div>
               <div className="grid grid-cols-3 gap-2">
                 {SIMULATION_FEATURES.map(({ id, name, icon: Icon }) => (
-                  <Button
+                  <button
                     key={id}
-                    size="sm"
-                    variant={activeFeatures.has(id) ? 'default' : 'outline'}
-                    className="h-11 px-2 text-xs flex-col gap-1"
+                    type="button"
                     onClick={() => onFeatureToggle(id, !activeFeatures.has(id))}
+                    aria-pressed={activeFeatures.has(id)}
                     title={`${name} Simulation`}
+                    className={`nz-quick ${activeFeatures.has(id) ? 'is-on' : ''}`}
                   >
                     <Icon className="w-4 h-4" />
-                    {name}
-                  </Button>
+                    <span className="nz-quick-name">{name}</span>
+                  </button>
                 ))}
               </div>
             </div>
@@ -425,11 +447,21 @@ const LeftPanel: React.FC<LeftPanelProps> = ({
                     >
                       <div className="px-3 pb-3 pt-1 border-t border-gray-700">
                         {list.length > 0 ? (
-                          <div className={`mt-2 ${variant === 'grid' ? 'grid grid-cols-2 gap-2' : 'space-y-2'}`}>
+                          // One column: each tile carries an icon, a name and an on/off state,
+                          // which truncated away in two narrow columns.
+                          <div className="mt-2 grid grid-cols-1 gap-1.5">
                             {list.map((feature) => (
                               <FeatureButton
                                 key={feature.id}
-                                feature={feature}
+                                feature={
+                                  !isAdmin && CLIENT_FEATURE_COPY[feature.id]
+                                    ? {
+                                        ...feature,
+                                        name: CLIENT_FEATURE_COPY[feature.id].name,
+                                        description: CLIENT_FEATURE_COPY[feature.id].description,
+                                      }
+                                    : feature
+                                }
                                 active={activeFeatures.has(feature.id)}
                                 showPerformance={showPerformance}
                                 onToggle={(id, enabled) => onFeatureToggle(id, enabled)}
@@ -511,7 +543,10 @@ const getCategoryPriority = (category: string): number => {
   return priorities[category.toLowerCase()] || priorities.default;
 };
 
-const getCategoryDescription = (category: string): string => {
+const getCategoryDescription = (category: string, client = false): string => {
+  if (client && category.toLowerCase() === 'core workspace') {
+    return 'Your plot layout and the 360° tour';
+  }
   const descriptions: Record<string, string> = {
     'core workspace': 'Materials, measuring, BIM, and transform tools',
     'ui and controls': 'Shortcuts, domain scoping, and presentation mode',

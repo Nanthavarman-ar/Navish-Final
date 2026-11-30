@@ -306,6 +306,8 @@ const HotspotNavigation = React.lazy(() => import('../HotspotNavigation'));
 const MeshMaterialSwatches = React.lazy(() => import('../MeshMaterialSwatches'));
 const InteractiveFixtures = React.lazy(() => import('../InteractiveFixtures'));
 const SiteContextPanel = React.lazy(() => import('../SiteContextPanel'));
+const SitePlanPanel = React.lazy(() => import('../SitePlanPanel'));
+const PanoramaPanel = React.lazy(() => import('../PanoramaPanel'));
 const ROICalculatorPanel = React.lazy(() => import('../ROICalculatorPanel'));
 const DesignReportPanel = React.lazy(() => import('../DesignReportPanel'));
 const MobileHandoffPanel = React.lazy(() => import('../MobileHandoffPanel'));
@@ -382,6 +384,7 @@ interface CustomPanelsSegmentProps {
   updateState: (updates: any) => void;
   graphicsQuality?: 'auto' | 'low' | 'medium' | 'high' | 'ultra';
   setGraphicsQuality?: (value: 'auto' | 'low' | 'medium' | 'high' | 'ultra') => void;
+  isAdmin?: boolean;
   recommendedQuality?: 'low' | 'medium' | 'high' | 'ultra';
   gpuName?: string;
   deviceCapabilities?: any;
@@ -446,8 +449,8 @@ export const CustomPanelsSegment: React.FC<CustomPanelsSegmentProps> = (props) =
 );
 
 // Sub-segment components for CustomPanels
-const CoreFeaturesSegment: React.FC<Pick<CustomPanelsSegmentProps, 'featureStates' | 'sceneRef' | 'engineRef' | 'cameraRef' | 'bimManagerRef' | 'materialManagerRef' | 'aiManagerRef' | 'workspaces' | 'selectedWorkspaceId' | 'handleWorkspaceSelect' | 'handleMaterialApplied' | 'handleAnimationCreate' | 'handleSequencePlay' | 'disableFeature' | 'workspaceState' | 'scenarioManagerRef' | 'moodSceneManagerRef' | 'animationManagerRef' | 'cloudAnchorManagerRef' | 'arCloudAnchorsRef' | 'gpsTransformUtilsRef' | 'xrManagerRef' | 'graphicsQuality' | 'setGraphicsQuality' | 'recommendedQuality' | 'gpuName' | 'deviceCapabilities' | 'enableSSR' | 'onSsrOverrideChange' | 'enableIBLShadows' | 'onIblShadowsOverrideChange' | 'enableFSR' | 'onFsrToggle' | 'enableGIRSM' | 'onGirsmToggle' | 'enableAutoMaterialEnhancement' | 'onAutoMaterialEnhancementToggle' | 'enableBakedLightingMode' | 'onBakedLightingModeToggle' | 'simulationManagerRef' | 'currentModelId' | 'floorPlans' | 'onFloorPlansChange'>> = ({
-  featureStates, sceneRef, engineRef, cameraRef, bimManagerRef, materialManagerRef, aiManagerRef, workspaces, selectedWorkspaceId, handleWorkspaceSelect, handleMaterialApplied, handleAnimationCreate, handleSequencePlay, disableFeature, workspaceState, scenarioManagerRef, moodSceneManagerRef, animationManagerRef, cloudAnchorManagerRef, arCloudAnchorsRef, gpsTransformUtilsRef, xrManagerRef, graphicsQuality, setGraphicsQuality, recommendedQuality, gpuName, deviceCapabilities, enableSSR, onSsrOverrideChange, enableIBLShadows, onIblShadowsOverrideChange, enableFSR, onFsrToggle, enableGIRSM, onGirsmToggle, enableAutoMaterialEnhancement, onAutoMaterialEnhancementToggle, enableBakedLightingMode, onBakedLightingModeToggle, simulationManagerRef, currentModelId, floorPlans, onFloorPlansChange
+const CoreFeaturesSegment: React.FC<Pick<CustomPanelsSegmentProps, 'featureStates' | 'sceneRef' | 'engineRef' | 'cameraRef' | 'bimManagerRef' | 'materialManagerRef' | 'aiManagerRef' | 'workspaces' | 'selectedWorkspaceId' | 'handleWorkspaceSelect' | 'handleMaterialApplied' | 'handleAnimationCreate' | 'handleSequencePlay' | 'disableFeature' | 'workspaceState' | 'scenarioManagerRef' | 'moodSceneManagerRef' | 'animationManagerRef' | 'cloudAnchorManagerRef' | 'arCloudAnchorsRef' | 'gpsTransformUtilsRef' | 'xrManagerRef' | 'graphicsQuality' | 'setGraphicsQuality' | 'recommendedQuality' | 'gpuName' | 'deviceCapabilities' | 'enableSSR' | 'onSsrOverrideChange' | 'enableIBLShadows' | 'onIblShadowsOverrideChange' | 'enableFSR' | 'onFsrToggle' | 'enableGIRSM' | 'onGirsmToggle' | 'enableAutoMaterialEnhancement' | 'onAutoMaterialEnhancementToggle' | 'enableBakedLightingMode' | 'onBakedLightingModeToggle' | 'simulationManagerRef' | 'currentModelId' | 'isAdmin' | 'floorPlans' | 'onFloorPlansChange'>> = ({
+  featureStates, sceneRef, engineRef, cameraRef, bimManagerRef, materialManagerRef, aiManagerRef, workspaces, selectedWorkspaceId, handleWorkspaceSelect, handleMaterialApplied, handleAnimationCreate, handleSequencePlay, disableFeature, workspaceState, scenarioManagerRef, moodSceneManagerRef, animationManagerRef, cloudAnchorManagerRef, arCloudAnchorsRef, gpsTransformUtilsRef, xrManagerRef, graphicsQuality, setGraphicsQuality, recommendedQuality, gpuName, deviceCapabilities, enableSSR, onSsrOverrideChange, enableIBLShadows, onIblShadowsOverrideChange, enableFSR, onFsrToggle, enableGIRSM, onGirsmToggle, enableAutoMaterialEnhancement, onAutoMaterialEnhancementToggle, enableBakedLightingMode, onBakedLightingModeToggle,   simulationManagerRef, currentModelId, isAdmin, floorPlans, onFloorPlansChange
 }) => {
   const lightingPanel = usePanelStack('top-left', !!featureStates.showLighting);
   const graphicsQualityPanel = usePanelStack('top-right');
@@ -685,10 +688,11 @@ const CoreFeaturesSegment: React.FC<Pick<CustomPanelsSegmentProps, 'featureState
     )}
     {featureStates.showMeasurementTool && sceneRef.current && engineRef.current && (
       <Suspense fallback={<div ref={measurementPanel.ref} style={measurementPanel.style} className="fixed right-4 z-50 w-96 max-w-[90vw] h-48 bg-slate-900/95 rounded-xl animate-pulse border border-slate-600" />}>
-      <div ref={measurementPanel.ref} style={measurementPanel.style} className="fixed right-4 z-50 w-96 max-w-[90vw] max-h-[85vh] flex flex-col bg-slate-900/95 backdrop-blur-xs border border-slate-600 rounded-xl shadow-2xl pointer-events-auto overflow-hidden">
-        <div className="flex justify-between items-center px-4 py-3 border-b border-slate-600 bg-slate-800/80 shrink-0">
-          <span className="text-sm font-semibold text-slate-200 flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" /> Measure
+      <div ref={measurementPanel.ref} style={measurementPanel.style} className="nz-toolcard fixed right-4 z-50 w-96 max-w-[90vw] max-h-[85vh] flex flex-col pointer-events-auto overflow-hidden">
+        <div className="nz-toolcard-head shrink-0">
+          <span className="nz-toolcard-title">
+            <span className="nz-toolcard-dot" /> Measure tape
+            <span className="nz-toolcard-hint">tap two points</span>
           </span>
           <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-slate-400 hover:text-white" onClick={() => disableFeature('showMeasurementTool')} aria-label="Close Measure">✕</Button>
         </div>
@@ -701,6 +705,27 @@ const CoreFeaturesSegment: React.FC<Pick<CustomPanelsSegmentProps, 'featureState
           />
         </div>
       </div>
+      </Suspense>
+    )}
+    {featureStates.showSitePlan && sceneRef.current && (
+      <Suspense fallback={<div ref={measurementPanel.ref} style={measurementPanel.style} className="fixed right-4 z-50 w-96 max-w-[90vw] h-48 bg-slate-900/95 rounded-xl animate-pulse border border-slate-600" />}>
+        <SitePlanPanel
+          scene={sceneRef.current}
+          modelId={currentModelId}
+          isAdmin={!!isAdmin}
+          onClose={() => disableFeature('showSitePlan')}
+        />
+      </Suspense>
+    )}
+    {featureStates.showPanoramaTour && sceneRef.current && (
+      <Suspense fallback={null}>
+        <PanoramaPanel
+          engine={engineRef.current ?? null}
+          scene={sceneRef.current}
+          modelId={currentModelId}
+          isAdmin={!!isAdmin}
+          onClose={() => disableFeature('showPanoramaTour')}
+        />
       </Suspense>
     )}
     {featureStates.showAutoFurnish && sceneRef.current && (
@@ -1922,6 +1947,8 @@ const SpecializedComponentsSegment: React.FC<Pick<CustomPanelsSegmentProps, 'fea
 
 // Props interfaces for render functions
 interface RenderLeftPanelProps {
+  /** Admin sees the full toolkit; a client sees only the sales-facing tools. */
+  isAdmin?: boolean;
   featureCategories: Record<string, any[]>;
   categoryPanelVisible: Record<string, boolean>;
   searchTerm: string;
@@ -2009,6 +2036,7 @@ interface RenderBottomPanelProps {
 }
 
 interface RenderCustomPanelsProps {
+  isAdmin?: boolean;
   featureStates: Record<string, boolean>;
   sceneRef: React.RefObject<any>;
   engineRef: React.RefObject<any>;
@@ -2098,6 +2126,7 @@ export const renderLeftPanel = (props: RenderLeftPanelProps) => (
       onClose={() => props.setLeftPanelVisible(false)}
       aiManagerRef={props.aiManagerRef}
       bimManagerRef={props.bimManagerRef}
+      isAdmin={props.isAdmin !== false}
     />
   </React.Suspense>
 );

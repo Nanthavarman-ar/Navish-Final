@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence } from 'framer-motion';
 import { useSearchParams } from 'react-router-dom';
 import './BabylonWorkspace.css';
+import './BabylonWorkspace/glassWorkspace.css';
 
 // Core Babylon.js imports only (minimal for initial load)
 import { Engine, Scene, ArcRotateCamera, FreeCamera, UniversalCamera, HemisphericLight, DirectionalLight, PointLight, Vector3, Vector2, Quaternion, Color3, Color4, Mesh, AbstractMesh, StandardMaterial, DefaultRenderingPipeline, SSAO2RenderingPipeline, SSRRenderingPipeline, TAARenderingPipeline, IblShadowsRenderPipeline, HighlightLayer, PBRMaterial, Material, ImageProcessingConfiguration, ColorCurves, PointerInfo, PickingInfo, Camera, PointerEventTypes, ParticleSystem, MeshBuilder, Texture, GizmoManager, GizmoAnchorPoint, ShadowGenerator, CascadedShadowGenerator, Ray, Axis, BoundingBoxRenderer, FSR1RenderingPipeline, GIRSMManager, GIRSM, ReflectiveShadowMap, ReflectionProbe, RenderTargetTexture } from '@babylonjs/core';
@@ -16,7 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { Separator } from './ui/separator';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
-import { Maximize, MapPin, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Move, RotateCw, Maximize2, X, FlipHorizontal, Trash2, Home, SwitchCamera } from 'lucide-react';
+import { Maximize, MapPin, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Move, RotateCw, Maximize2, X, FlipHorizontal, Trash2, Home, SwitchCamera, Ruler, HelpCircle } from 'lucide-react';
 import { XRQuickButtons } from './BabylonWorkspace/XRQuickButtons';
 
 // Import proper hooks from hooks directory
@@ -30,12 +32,21 @@ import { supabase, projectId } from '../supabase/client';
 // Import extracted modules
 import { useMeshSceneHandlers, isSelectableMesh } from './BabylonWorkspace/meshSceneHandlers';
 import { renderLeftPanel, renderTopBar, renderRightPanel, renderBottomPanel, renderCustomPanels } from './BabylonWorkspace/uiSegments';
+import UnitsPanel from './BabylonWorkspace/UnitsPanel';
+import FloorSelector from './BabylonWorkspace/FloorSelector';
+import { GuidedTour, shouldAutoStartTour } from './BabylonWorkspace/GuidedTour';
+import type { UnitInfo } from './BabylonWorkspace/unitsData';
+import { sortedFloors, useUnitsConfig } from './BabylonWorkspace/unitsConfig';
 
 // Interfaces
 import * as AnimationInterfaces from './interfaces/AnimationInterfaces';
 import * as MaterialInterfaces from './interfaces/MaterialInterfaces';
 import type { GeoWorkspaceArea } from './types';
 import { featureCategories } from '../config/featureCategories';
+
+// What a client (non-admin, e.g. the /demo/<shareId> link) can still open from the tools
+// list: the plot layout and the 360 tour. Everything else is studio toolkit.
+const CLIENT_VISIBLE_FEATURES = new Set(['showSitePlan', 'showPanoramaTour']);
 
 // Manager imports
 import { AnalyticsManager } from './AnalyticsManager';
@@ -409,6 +420,10 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     showMaterialEditor: false,
     showMinimap: false,
     showMeasurementTool: false,
+    // Places a layout/survey drawing on the ground at true scale (components/SitePlanPanel).
+    showSitePlan: false,
+    // 360° viewpoints captured from the current camera (components/PanoramaPanel).
+    showPanoramaTour: false,
     showAutoFurnish: false,
     showAICoDesigner: false,
     showScanAnimal: false,
@@ -527,9 +542,13 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   // being visible but erroring when clicked.
   const rawFeaturesByCategoryVisible = React.useMemo(() => {
     if (isAdmin) return rawFeaturesByCategory;
+    // The client link is a sales presentation, not the studio's toolkit: a buyer gets the
+    // plot layout and the 360 tour (plus the separate Units drawer, which is not part of
+    // this list) and none of the ~60 professional analysis/editing tools.
     const filtered: Record<string, any[]> = {};
     Object.entries(rawFeaturesByCategory).forEach(([category, features]) => {
-      filtered[category] = (features as any[]).filter((f) => f.id !== 'showImport');
+      const visible = (features as any[]).filter((feature) => CLIENT_VISIBLE_FEATURES.has(feature.id));
+      if (visible.length > 0) filtered[category] = visible;
     });
     return filtered;
   }, [rawFeaturesByCategory, isAdmin]);
@@ -1262,7 +1281,10 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
           // bug would. Not confirmed without deeper live testing than is possible from here
           // - disabling outright again rather than guessing at a second patch blind.
           // Frustum culling (cullingStrategy right below) still applies on its own.
-          const supportsOcclusion = false && !!engine?.getCaps().supportOcclusionQuery && (!deviceCapabilities?.mobile || isStandaloneXRHeadsetBrowser);
+          // Explicitly typed (not an inline `false &&` literal) so the guard below reads as a
+          // runtime decision that can be flipped back on rather than dead constant code.
+          const OCCLUSION_ENABLED: boolean = false;
+          const supportsOcclusion = OCCLUSION_ENABLED && !!engine?.getCaps().supportOcclusionQuery && (!deviceCapabilities?.mobile || isStandaloneXRHeadsetBrowser);
           const OCCLUSION_MIN_VERTICES = 24; // skip trivial hardware (a screw, a handle) - query overhead isn't worth it for those
           occlusionMeshesRef.current = [];
           await runChunked(loadedModelMeshesRef.current, (m) => {
@@ -1409,6 +1431,15 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   // lagging, or force Ultra on a strong desktop that auto-detection under-recommended,
   // without reloading. Applied live by the effect keyed on [graphicsQuality,
   // recommendedQuality] further below.
+  // Units / offers (sales layer). Closed by default so the workspace still opens on the
+  // model alone; every surface below is local, so the same panel works in the public
+  // /demo viewer without any of the admin-only plumbing.
+  const [unitsOpen, setUnitsOpen] = React.useState(false);
+  const [selectedUnit, setSelectedUnit] = React.useState<UnitInfo | null>(null);
+  const [currentLevel, setCurrentLevel] = React.useState<number | null>(null);
+  const [cutawayEnabled, setCutawayEnabled] = React.useState(false);
+  const cutawayYRef = React.useRef<number | null>(null);
+  const cutawayRestoreRef = React.useRef<Map<AbstractMesh, boolean>>(new Map());
   const [graphicsQuality, setGraphicsQuality] = React.useState<'auto' | 'low' | 'medium' | 'high' | 'ultra'>(renderingQuality);
   const [recommendedQuality, setRecommendedQuality] = React.useState<'low' | 'medium' | 'high' | 'ultra'>('medium');
   // AMD FSR 1.0 upscale+sharpen - uses Babylon's own built-in FSR1RenderingPipeline
@@ -1520,6 +1551,24 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   const floodOnRef = useRef(floodOn);
   useEffect(() => { floodOnRef.current = floodOn; }, [floodOn]);
   const [currentModelId, setCurrentModelId] = React.useState<string>('default-model');
+  // Guided first-run tour: shown once per browser, replayable from the dock's Guide button.
+  const [tourOpen, setTourOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (!shouldAutoStartTour()) return;
+    // Late enough that the model has started loading and the panels exist to point at.
+    const timer = window.setTimeout(() => setTourOpen(true), 1400);
+    return () => window.clearTimeout(timer);
+  }, []);
+  // Admin-owned inventory (floors + units), scoped to the model that is actually open -
+  // each model has its own published list. Declared after currentModelId so the hook can
+  // read it. Empty config is a valid state: the panel then shows "no units published" and
+  // the floor picker is not rendered at all.
+  const {
+    config: unitsConfig,
+    setConfig: setUnitsConfig,
+    status: unitsSyncStatus,
+    errorMessage: unitsSyncError,
+  } = useUnitsConfig({ canPublish: isAdmin, modelId: currentModelId });
   const [fps, setFps] = React.useState(60);
   // Real "Warnings" content for the Bottom Panel's Performance tab (previously always []
   // regardless of actual scene performance) - a genuinely low live FPS is exactly what that
@@ -1750,6 +1799,130 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
       showToast.error('Could not save home view', 'It will reset on reload - try again');
     }
   }, [currentModelId]);
+
+  // Model bounds shared by the unit camera moves and the floor picker. Skybox meshes and
+  // measurement helpers are excluded for the same reasons runAutoZoom excludes them: the
+  // sky dome follows the camera and would make every computed centre meaningless.
+  const getModelBounds = React.useCallback(() => {
+    const scene = sceneRef.current;
+    if (!scene) return null;
+    const exclude = (m: AbstractMesh) =>
+      (m.name && (m.name.startsWith('measure_') || m.name.startsWith('preview_') || m.name.startsWith('measurement_'))) || m.infiniteDistance;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let count = 0;
+    for (const m of scene.meshes) {
+      if (exclude(m) || !m.isVisible) continue;
+      const bb = m.getBoundingInfo().boundingBox;
+      minX = Math.min(minX, bb.minimumWorld.x); minY = Math.min(minY, bb.minimumWorld.y); minZ = Math.min(minZ, bb.minimumWorld.z);
+      maxX = Math.max(maxX, bb.maximumWorld.x); maxY = Math.max(maxY, bb.maximumWorld.y); maxZ = Math.max(maxZ, bb.maximumWorld.z);
+      count++;
+    }
+    if (count === 0) return null;
+    return {
+      center: new Vector3((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2),
+      minY,
+      maxY,
+      size: Math.max(maxX - minX, maxY - minY, maxZ - minZ, 0.1),
+    };
+  }, []);
+
+  // Fly the orbit camera to a unit. The unit's anchor is stored as a fraction of the
+  // model's live bounding box (see unitsData.ts), so the same inventory works for any
+  // imported model instead of being tied to one hardcoded building.
+  const focusUnit = React.useCallback((unit: UnitInfo) => {
+    const camera = cameraRef.current;
+    if (!camera) return;
+    if (!(camera as any).setTarget) {
+      showToast.info('Switch to Orbit mode to fly to a unit');
+      return;
+    }
+    const arcCam = camera as ArcRotateCamera;
+    const bounds = getModelBounds();
+    if (!bounds) {
+      arcCam.setTarget(Vector3.Zero());
+      arcCam.radius = 12;
+      return;
+    }
+    const target = new Vector3(
+      bounds.center.x + unit.focus.x * bounds.size,
+      bounds.center.y + unit.focus.y * bounds.size,
+      bounds.center.z + unit.focus.z * bounds.size
+    );
+    arcCam.setTarget(target);
+    arcCam.radius = Math.max(bounds.size * unit.focus.zoom, 1.5);
+    if (typeof unit.focus.alpha === 'number') arcCam.alpha = unit.focus.alpha;
+    if (typeof unit.focus.beta === 'number') arcCam.beta = unit.focus.beta;
+    showToast.success(`${unit.code} · ${unit.faces || 'Unit'}`, `Level ${unit.floor}${unit.area > 0 ? ` · ${unit.area.toLocaleString('en-IN')} sq ft` : ''}`);
+  }, [getModelBounds]);
+
+  // --- Floor picker (Step 2) -------------------------------------------------
+  // "Enter level N" frames that level vertically. The cutaway is opt-in and only hides
+  // meshes whose whole bounding box sits above the level plane, restoring every single
+  // one of them on exit - so a model that is one merged mesh simply leaves the cutaway
+  // doing nothing rather than blanking the scene.
+  const restoreCutaway = React.useCallback(() => {
+    cutawayRestoreRef.current.forEach((wasVisible, mesh) => {
+      mesh.isVisible = wasVisible;
+    });
+    cutawayRestoreRef.current.clear();
+  }, []);
+
+  const applyCutaway = React.useCallback((worldY: number | null) => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    restoreCutaway();
+    if (worldY === null) return;
+    for (const mesh of scene.meshes) {
+      if (!mesh.name || mesh.infiniteDistance) continue;
+      if (mesh.name.startsWith('measure_') || mesh.name.startsWith('preview_') || mesh.name.startsWith('measurement_')) continue;
+      const bb = mesh.getBoundingInfo().boundingBox;
+      if (bb.minimumWorld.y > worldY) {
+        cutawayRestoreRef.current.set(mesh, mesh.isVisible);
+        mesh.isVisible = false;
+      }
+    }
+  }, [restoreCutaway]);
+
+  const enterLevel = React.useCallback((level: number) => {
+    const camera = cameraRef.current;
+    if (!camera || !(camera as any).setTarget) {
+      showToast.info('Switch to Orbit mode to enter a floor');
+      return;
+    }
+    const arcCam = camera as ArcRotateCamera;
+    const bounds = getModelBounds();
+    if (!bounds) return;
+    const floors = sortedFloors(unitsConfig);
+    const levels = floors.length ? floors.map((f) => f.level) : [level];
+    const minLevel = Math.min(...levels);
+    const maxLevel = Math.max(...levels);
+    const t = minLevel === maxLevel ? 0.5 : (level - minLevel) / (maxLevel - minLevel);
+    const y = bounds.minY + (bounds.maxY - bounds.minY) * (0.18 + 0.64 * t);
+    arcCam.setTarget(new Vector3(bounds.center.x, y, bounds.center.z));
+    arcCam.radius = Math.max(bounds.size * 1.15, 2);
+    setCurrentLevel(level);
+    cutawayYRef.current = y;
+    if (cutawayEnabled) applyCutaway(y);
+    const floorName = floors.find((f) => f.level === level)?.name;
+    showToast.success(`Level ${level}`, floorName || 'Entered floor');
+  }, [applyCutaway, cutawayEnabled, getModelBounds, unitsConfig]);
+
+  const handleCutawayChange = React.useCallback((next: boolean) => {
+    setCutawayEnabled(next);
+    if (next) {
+      if (cutawayYRef.current === null) {
+        showToast.info('Enter a floor first', 'The cutaway uses the level you pick');
+        return;
+      }
+      applyCutaway(cutawayYRef.current);
+    } else {
+      applyCutaway(null);
+    }
+  }, [applyCutaway]);
+
+  // Leaving the workspace must never leave meshes hidden behind a stale cutaway.
+  React.useEffect(() => () => restoreCutaway(), [restoreCutaway]);
 
   // Auto zoom: frame whole model area (all meshes; prefer model, exclude ground/defaultBox when imported)
   const runAutoZoom = React.useCallback(() => {
@@ -4723,6 +4896,8 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
         }
         if (id === 'showMinimap') showToast.success('Minimap enabled');
         if (id === 'showMeasurementTool') showToast.success('Measure tool enabled - click scene to measure');
+        if (id === 'showSitePlan') showToast.success('Site plan opened', 'Upload a layout drawing to place it on the ground at real scale');
+        if (id === 'showPanoramaTour') showToast.success('360° tour opened', 'Capture a view from where the camera stands, then look around inside it');
         if (id === 'showMaterialEditor') showToast.success('Material editor opened - color pick & swap available');
         if (id === 'showPropertyInspector') showToast.success('Property inspector enabled');
         if (id === 'showSceneBrowser') showToast.success('Scene browser opened');
@@ -5879,9 +6054,9 @@ const getCategoryDescription = (categoryName: string): string => {
   // viewport) h-screen alone overflowed the box, cutting off the canvas's bottom strip -
   // Fit/Set/Flip and the VR/AR buttons sat below the visible edge.
   const layoutClasses = {
-    container: 'relative flex h-screen max-h-full bg-gray-800',
+    container: 'nz-ws relative flex h-screen max-h-full',
     leftPanel: 'flex flex-col w-72 border-r border-gray-700 bg-gray-900 text-white shrink-0',
-    mainWorkspace: 'flex-1 flex flex-col min-w-0 min-h-0',
+    mainWorkspace: 'relative flex-1 flex flex-col min-w-0 min-h-0',
   };
 
   // Show error message if canvas is missing
@@ -5896,26 +6071,10 @@ const getCategoryDescription = (categoryName: string): string => {
   return (
     <ErrorBoundary>
       <div className={layoutClasses.container}>
-  {leftPanelVisible && renderLeftPanel({
-    featureCategories: rawFeaturesByCategoryVisible,
-    categoryPanelVisible,
-    searchTerm,
-    activeFeatures,
-    layoutMode,
-    setSearchTerm,
-    handleFeatureToggle,
-    handleCategoryToggle,
-    onCategoryToggle: handleCategoryToggle,
-    onToggleAllCategories: handleToggleAllCategories,
-    updateState,
-    setLeftPanelVisible,
-    aiManagerRef,
-    bimManagerRef
-  })}
         <div className={layoutClasses.mainWorkspace}>
           {/* Top bar - shrink-0 so it stays visible */}
           {topBarVisible && (
-            <div className="shrink-0 w-full z-10 bg-gray-900 border-b border-gray-700">
+            <div className="nz-topbar shrink-0 w-full z-20">
               {renderTopBar({
             fps,
             activeFeatures,
@@ -6002,44 +6161,114 @@ const getCategoryDescription = (categoryName: string): string => {
             </div>
           )}
           <div className="flex-1 min-h-0 relative">
+            {/* Tools drawer: anchored to the canvas stage (not the workspace column), so
+                its glass panel starts below the top bar whatever height that bar wraps
+                to, and floats over the canvas instead of shrinking (and forcing a
+                resize of) the 3D view. */}
+            <AnimatePresence>
+              {leftPanelVisible && renderLeftPanel({
+                featureCategories: rawFeaturesByCategoryVisible,
+                categoryPanelVisible,
+                searchTerm,
+                activeFeatures,
+                layoutMode,
+                setSearchTerm,
+                handleFeatureToggle,
+                handleCategoryToggle,
+                onCategoryToggle: handleCategoryToggle,
+                onToggleAllCategories: handleToggleAllCategories,
+                updateState,
+                setLeftPanelVisible,
+                aiManagerRef,
+                bimManagerRef,
+                isAdmin
+              })}
+            </AnimatePresence>
             <canvas
               ref={canvasRef}
               className="w-full h-full babylon-canvas"
               role="img"
               aria-label="Babylon.js 3D Canvas"
             />
-            <div className="absolute bottom-3 left-3 flex items-center gap-2 z-10">
-              <Button
-                variant="secondary"
-                size="sm"
-                className="h-8 px-2 gap-1 bg-gray-800/90 hover:bg-gray-700 border border-gray-600 text-white text-xs"
+            {/* Sales overlay: available units, floor tabs and the enquiry card. Rendered
+                here (inside the stage) so it floats over the canvas identically in
+                /workspace and the public /demo/:shareId viewer. */}
+            <UnitsPanel
+              config={unitsConfig}
+              onChange={setUnitsConfig}
+              selected={selectedUnit}
+              onSelect={(unit) => { setSelectedUnit(unit); focusUnit(unit); }}
+              open={unitsOpen}
+              setOpen={setUnitsOpen}
+              isAdmin={isAdmin}
+              syncStatus={unitsSyncStatus}
+              syncError={unitsSyncError}
+            />
+            {/* Floor picker only exists once the admin has published floors. */}
+            <FloorSelector
+              floors={unitsConfig.floors}
+              currentLevel={currentLevel}
+              onEnter={enterLevel}
+              cutaway={cutawayEnabled}
+              onCutawayChange={handleCutawayChange}
+            />
+            {/* Camera dock: the three view actions plus the measure tape, in one labelled
+                bar. They used to be three unstyled buttons in a pill, so the labels ran
+                together and nothing showed whether the tape was on. */}
+            {/* Sits above the VR/AR pair in the bottom-right corner: bottom-left is covered
+                by the Tools drawer whenever it is open, which hid these controls. */}
+            <div className="nz-dock absolute bottom-[68px] right-4 z-20">
+              <span className="nz-dock-title">View</span>
+              <button
+                type="button"
+                className="nz-dock-btn"
                 title="Fit to view - returns to the saved Home view if one is set, otherwise frames the whole model"
                 onClick={runAutoZoom}
               >
                 <Maximize className="w-4 h-4" />
-                Fit
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="h-8 px-2 gap-1 bg-gray-800/90 hover:bg-gray-700 border border-gray-600 text-white text-xs"
-                title="Save the current camera position/angle as Home - Fit will return here every time"
+                <span>Fit</span>
+              </button>
+              <button
+                type="button"
+                className="nz-dock-btn"
+                title="Save the current camera position as Home - Fit returns here every time"
                 onClick={setHomeView}
               >
                 <Home className="w-4 h-4" />
-                Set
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="h-8 px-2 gap-1 bg-gray-800/90 hover:bg-gray-700 border border-gray-600 text-white text-xs"
-                title="Flip to the opposite side - spins the camera 180° around what it's currently looking at"
+                <span>Set home</span>
+              </button>
+              <button
+                type="button"
+                className="nz-dock-btn"
+                title="Flip to the opposite side - spins the camera 180° around what it's looking at"
                 onClick={flipView}
               >
                 <SwitchCamera className="w-4 h-4" />
-                Flip
-              </Button>
+                <span>Flip</span>
+              </button>
+              <span className="nz-dock-sep" aria-hidden />
+              <button
+                type="button"
+                className={`nz-dock-btn ${featureStates.showMeasurementTool ? 'is-on' : ''}`}
+                aria-pressed={!!featureStates.showMeasurementTool}
+                title="Measure tape - click two points on the model to read the distance. Press T to toggle."
+                onClick={() => handleFeatureToggle('showMeasurementTool', !featureStates.showMeasurementTool)}
+              >
+                <Ruler className="w-4 h-4" />
+                <span>Measure</span>
+                <kbd className="nz-dock-key">T</kbd>
+              </button>
+              <button
+                type="button"
+                className="nz-dock-btn"
+                title="Guided tour - the three things to do first (shown once automatically)"
+                onClick={() => setTourOpen(true)}
+              >
+                <HelpCircle className="w-4 h-4" />
+                <span>Guide</span>
+              </button>
             </div>
+            <GuidedTour open={tourOpen} onClose={() => setTourOpen(false)} />
             {/* Always shown: VR/AR work on every workspace page (the main /workspace
                 route never passes enableXR, so gating on it hid the buttons there). */}
             <XRQuickButtons
@@ -6049,7 +6278,7 @@ const getCategoryDescription = (categoryName: string): string => {
               onToggleAR={() => handleFeatureToggle('showAR', !featureStates.showAR)}
             />
             {workspaceState.selectedMesh && (
-              <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 bg-gray-900/95 border border-cyan-500/20 rounded-lg shadow-2xl px-2 py-1.5 text-white">
+              <div className="nz-pill fixed bottom-24 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2 py-1.5 text-white">
                 <span className="text-xs text-gray-300 px-2 max-w-[140px] truncate" title={workspaceState.selectedMesh.name}>
                   {workspaceState.selectedMesh.name}
                 </span>
@@ -6126,6 +6355,7 @@ const getCategoryDescription = (categoryName: string): string => {
               gestureHistory,
               onDomainChange: handleDomainChange,
               currentModelId,
+              isAdmin,
               workspaces,
               selectedWorkspaceId,
               handleWorkspaceSelect,
@@ -6251,7 +6481,7 @@ const getCategoryDescription = (categoryName: string): string => {
         {layoutMode !== 'immersive' && !leftPanelVisible && createPortal(
           <button
             type="button"
-            className="fixed left-0 top-1/2 -translate-y-1/2 z-99998 h-16 w-6 flex items-center justify-center rounded-r-md bg-gray-800 hover:bg-gray-700 border border-l-0 border-gray-600 text-gray-400 hover:text-white shadow-lg transition-colors cursor-pointer"
+            className="nz-edge-tab fixed left-0 top-1/2 -translate-y-1/2 z-99998 h-16 w-6 flex items-center justify-center rounded-r-md transition-colors cursor-pointer"
             style={{ pointerEvents: 'auto' }}
             onMouseDown={(e) => {
               e.preventDefault();
@@ -6274,7 +6504,7 @@ const getCategoryDescription = (categoryName: string): string => {
         {layoutMode !== 'immersive' && !topBarVisible && createPortal(
           <button
             type="button"
-            className="fixed top-0 left-1/2 -translate-x-1/2 z-99998 w-16 h-6 flex items-center justify-center rounded-b-md bg-gray-800 hover:bg-gray-700 border border-t-0 border-gray-600 text-gray-400 hover:text-white shadow-lg transition-colors cursor-pointer"
+            className="nz-edge-tab fixed top-0 left-1/2 -translate-x-1/2 z-99998 w-16 h-6 flex items-center justify-center rounded-b-md transition-colors cursor-pointer"
             style={{ pointerEvents: 'auto' }}
             onMouseDown={(e) => {
               e.preventDefault();

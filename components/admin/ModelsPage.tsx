@@ -23,7 +23,9 @@ import {
   HardDrive,
   Share2,
   Copy,
-  ExternalLink
+  ExternalLink,
+  Lock,
+  LockOpen
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Label } from '../ui/label';
@@ -157,31 +159,51 @@ export function ModelsPage() {
   // logging in (read-only). Only admins can create or revoke a link.
   const [demoDialogModelId, setDemoDialogModelId] = useState<string | null>(null);
   const [demoBusy, setDemoBusy] = useState(false);
+  const [demoPassword, setDemoPassword] = useState('');
   const demoModel = demoDialogModelId ? models.find((m) => m.id.toString() === demoDialogModelId) : null;
   const demoLink = demoModel?.isDemo && demoModel?.publicShareId
     ? `${window.location.origin}/demo/${demoModel.publicShareId}`
     : '';
 
-  const setDemoSharing = async (modelId: string | number, enabled: boolean) => {
+  // `password`: undefined keeps the current one, '' removes it, anything else sets it.
+  const setDemoSharing = async (modelId: string | number, enabled: boolean, password?: string) => {
     setDemoBusy(true);
     try {
       const result = await apiCall(`/models/${modelId}/demo`, {
         method: 'PATCH',
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify({ enabled, ...(password !== undefined ? { password } : {}) }),
       });
       const updated = result?.model;
       setModels(prev => prev.map(m =>
         m.id.toString() === modelId.toString()
-          ? { ...m, isDemo: !!updated?.isDemo, publicShareId: updated?.publicShareId }
+          ? { ...m, isDemo: !!updated?.isDemo, publicShareId: updated?.publicShareId, hasPassword: !!updated?.hasPassword }
           : m
       ));
-      showToast.success(enabled ? 'Public demo link created' : 'Demo link turned off', enabled ? 'Anyone with the link can view this model - no login needed.' : 'The old link no longer works.');
+      showToast.success(
+        enabled ? 'Public demo link created' : 'Demo link turned off',
+        enabled
+          ? (updated?.hasPassword ? 'Viewers must enter the password before the model opens.' : 'Anyone with the link can view this model - no login needed.')
+          : 'The old link no longer works.',
+      );
+      setDemoPassword('');
     } catch (error) {
       console.error('Failed to update demo sharing:', error);
       showToast.error('Could not update the demo link', 'Please try again');
     } finally {
       setDemoBusy(false);
     }
+  };
+
+  // Saves (or clears) the share password on the currently open model's link.
+  const saveDemoPassword = async () => {
+    if (!demoModel) return;
+    const next = demoPassword.trim();
+    if (next.length > 0 && next.length < 4) {
+      showToast.error('Password too short', 'Use at least 4 characters.');
+      return;
+    }
+    await setDemoSharing(demoModel.id, true, next);
+    showToast.success(next ? 'Password saved' : 'Password removed', next ? 'Viewers will be asked for it before the model opens.' : 'Anyone with the link can open this model again.');
   };
 
   const copyDemoLink = async () => {
@@ -768,7 +790,7 @@ export function ModelsPage() {
           <DialogHeader>
             <DialogTitle>Public demo link</DialogTitle>
             <DialogDescription className="text-gray-400">
-              {demoModel?.name} - anyone with the link can open this model in the 3D viewer without logging in. They can look around but can't upload or change anything.
+              {demoModel?.name} - the link opens this one model in the 3D viewer without logging in. Viewers can look around but can't upload or change anything. Add a password to make the link private to whoever you give it to.
             </DialogDescription>
           </DialogHeader>
           {demoLink ? (
@@ -779,6 +801,37 @@ export function ModelsPage() {
                   <Copy className="w-4 h-4 mr-1" /> Copy
                 </Button>
               </div>
+              <div className="rounded-lg border border-slate-600/70 bg-slate-900/50 p-3 space-y-2">
+                <div className="flex items-center gap-2 text-xs text-gray-300">
+                  {demoModel?.hasPassword
+                    ? <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    : <LockOpen className="w-3.5 h-3.5 text-gray-500 shrink-0" />}
+                  <span>
+                    {demoModel?.hasPassword
+                      ? 'Password protected - viewers must enter it before the model opens.'
+                      : 'No password - anyone with the link can open it.'}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <Input
+                    type="text"
+                    value={demoPassword}
+                    onChange={(e) => setDemoPassword(e.target.value)}
+                    placeholder={demoModel?.hasPassword ? 'New password (leave empty to remove)' : 'Set a password (min 4 characters)'}
+                    className="bg-slate-700 border-slate-600 text-white"
+                    autoComplete="off"
+                    onKeyDown={(e) => { if (e.key === 'Enter') void saveDemoPassword(); }}
+                  />
+                  <Button
+                    onClick={() => void saveDemoPassword()}
+                    disabled={demoBusy}
+                    className="bg-cyan-600 hover:bg-cyan-700 shrink-0"
+                  >
+                    {demoBusy ? 'Saving...' : demoModel?.hasPassword ? 'Update' : 'Set'}
+                  </Button>
+                </div>
+              </div>
+
               <div className="flex justify-between gap-2">
                 <Button variant="outline" className="border-slate-600" onClick={() => window.open(demoLink, '_blank', 'noopener')}>
                   <ExternalLink className="w-4 h-4 mr-1" /> Open

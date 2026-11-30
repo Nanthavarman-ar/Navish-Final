@@ -911,17 +911,23 @@ describe('BabylonWorkspace Component', () => {
     it('should allow resetting error state', async () => {
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
-      const ErrorComponent = () => {
-        throw new Error('Test error');
+      // Must stop throwing after the first render, otherwise resetting the boundary
+      // re-renders the same broken child and it errors again immediately - the reset
+      // button could never appear to "work" and this assertion could never pass.
+      let shouldThrow = true;
+      const FlakyComponent = () => {
+        if (shouldThrow) throw new Error('Test error');
+        return <div>Recovered</div>;
       };
 
       render(
         <BabylonWorkspace {...defaultProps}>
-          <ErrorComponent />
+          <FlakyComponent />
         </BabylonWorkspace>
       );
 
       const resetButton = screen.getByText('Reset Error');
+      shouldThrow = false;
       fireEvent.click(resetButton);
 
       // Wait for the error boundary to disappear after reset

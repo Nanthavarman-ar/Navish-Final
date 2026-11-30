@@ -1505,7 +1505,8 @@ app.get('/make-server-cf230d31/models', async (c) => {
       }
     }
     
-    return c.json({ models });
+    // Never ship the share-password hash to the browser - clients only get a hasPassword flag.
+    return c.json({ models: models.map(publicModelView) });
     
   } catch (error) {
     console.error('Models fetch error:', error);
@@ -1632,6 +1633,69 @@ const newShareId = (): string => {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 };
 
+// Per-model share passwords -------------------------------------------------------------
+// A share link on its own lets anyone who has it in. Once the admin sets a password on the
+// model, /public/demo/:shareId stops returning any model data and the viewer has to POST the
+// password to /public/demo/:shareId/unlock first. Only a salted SHA-256 hash is stored; the
+// password itself is never written to the database, logged, or returned to anyone.
+const DEMO_UNLOCK_MAX_ATTEMPTS = 8;
+const DEMO_UNLOCK_WINDOW_MS = 10 * 60 * 1000;
+
+const hashSharePassword = async (password: string, salt: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + password));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+};
+
+// Model record with the password hash/salt stripped - what any response may contain.
+const publicModelView = (model: any) => {
+  const copy = { ...model, hasPassword: !!model?.sharePasswordHash };
+  delete copy.sharePasswordHash;
+  delete copy.sharePasswordSalt;
+  return copy;
+};
+
+// Everything /demo/<id> needs and nothing it doesn't (no uploader, no client assignments,
+// no storage paths). Scene edits are included so a client sees the furniture, lighting and
+// materials the admin set up - not the raw uploaded file.
+const buildDemoPayload = async (model: any) => {
+  let modelUrl = model.signedUrl as string | undefined;
+  if (!modelUrl) {
+    if (model.storageProvider === 'r2') {
+      modelUrl = getR2PublicUrlBase() + '/' + model.filePath;
+    } else {
+      const { data } = await supabase.storage
+        .from('make-cf230d31-models')
+        .createSignedUrl(model.filePath, 60 * 60 * 24 * 365);
+      modelUrl = data?.signedUrl;
+    }
+    if (modelUrl) {
+      model.signedUrl = modelUrl;
+      await kv.set('model:' + model.id, model);
+    }
+  }
+  if (!modelUrl) return null;
+
+  const sceneRecord = await kv.get('scene:' + model.id);
+
+  return {
+    model: {
+      id: model.id,
+      name: model.name,
+      description: model.description || '',
+      fileName: model.fileName,
+      format: model.format,
+      fileSize: model.fileSize,
+      thumbnail: model.thumbnail,
+      signedUrl: modelUrl,
+      ktx2Url: model.ktx2Url,
+      ktx2Status: model.ktx2Status,
+      isDemo: true,
+      hasPassword: !!model.sharePasswordHash,
+      scene: sceneRecord?.data ?? null,
+    },
+  };
+};
+
 // Make a model a public demo, or stop sharing it (Admin only).
 app.patch('/make-server-cf230d31/models/:id/demo', async (c) => {
   const { error, user } = await verifyAdmin(c.req.raw);
@@ -1651,9 +1715,26 @@ app.patch('/make-server-cf230d31/models/:id/demo', async (c) => {
     if (enabled) {
       model.isDemo = true;
       model.publicShareId = model.publicShareId || newShareId();
+
+      // password: a string changes it ('' removes it), undefined keeps the current one.
+      if (typeof body?.password === 'string') {
+        const password = body.password.slice(0, 64);
+        if (password.length === 0) {
+          delete model.sharePasswordHash;
+          delete model.sharePasswordSalt;
+        } else if (password.length < 4) {
+          return c.json({ error: 'Password must be at least 4 characters' }, 400);
+        } else {
+          const salt = newShareId();
+          model.sharePasswordSalt = salt;
+          model.sharePasswordHash = await hashSharePassword(password, salt);
+        }
+      }
     } else {
       model.isDemo = false;
       delete model.publicShareId;
+      delete model.sharePasswordHash;
+      delete model.sharePasswordSalt;
     }
     await kv.set(`model:${modelId}`, model);
 
@@ -1667,7 +1748,7 @@ app.patch('/make-server-cf230d31/models/:id/demo', async (c) => {
       c.req.header('user-agent') || 'unknown'
     );
 
-    return c.json({ model });
+    return c.json({ model: publicModelView(model) });
   } catch (error) {
     console.error('Demo toggle error:', error);
     return c.json({ error: 'Internal server error' }, 500);
@@ -1676,6 +1757,9 @@ app.patch('/make-server-cf230d31/models/:id/demo', async (c) => {
 
 // Public, no login: the one model behind a demo share id. Returns only what the viewer
 // needs to load it - never the uploader, client assignments or storage paths.
+// Public, no login: the one model behind a demo share id. When the link is password
+// protected this returns { locked: true, name } and nothing else - the viewer then posts
+// the password to /unlock below and only then receives the model.
 app.get('/make-server-cf230d31/public/demo/:shareId', async (c) => {
   try {
     const shareId = c.req.param('shareId');
@@ -1688,43 +1772,72 @@ app.get('/make-server-cf230d31/public/demo/:shareId', async (c) => {
       return c.json({ error: 'Demo not found' }, 404);
     }
 
-    let modelUrl = model.signedUrl as string | undefined;
-    if (!modelUrl) {
-      if (model.storageProvider === 'r2') {
-        modelUrl = `${getR2PublicUrlBase()}/${model.filePath}`;
-      } else {
-        const { data } = await supabase.storage
-          .from('make-cf230d31-models')
-          .createSignedUrl(model.filePath, 60 * 60 * 24 * 365);
-        modelUrl = data?.signedUrl;
-      }
-      if (modelUrl) {
-        model.signedUrl = modelUrl;
-        await kv.set(`model:${model.id}`, model);
-      }
-    }
-    if (!modelUrl) {
-      return c.json({ error: 'Demo model file is unavailable' }, 404);
+    if (model.sharePasswordHash) {
+      return c.json({ locked: true, name: model.name || 'Private model' });
     }
 
-    return c.json({
-      model: {
-        id: model.id,
-        name: model.name,
-        description: model.description || '',
-        fileName: model.fileName,
-        format: model.format,
-        fileSize: model.fileSize,
-        thumbnail: model.thumbnail,
-        signedUrl: modelUrl,
-        ktx2Url: model.ktx2Url,
-        ktx2Status: model.ktx2Status,
-        isDemo: true,
-      },
-    });
+    const payload = await buildDemoPayload(model);
+    if (!payload) {
+      return c.json({ error: 'Demo model file is unavailable' }, 404);
+    }
+    return c.json(payload);
   } catch (error) {
     console.error('Public demo fetch error:', error);
     return c.json({ error: 'Failed to load demo' }, 500);
+  }
+});
+
+// Unlock a password-protected demo link. Success returns the same payload the open GET does.
+// Repeated wrong guesses are throttled per link so a password can't be brute-forced.
+app.post('/make-server-cf230d31/public/demo/:shareId/unlock', async (c) => {
+  try {
+    const shareId = c.req.param('shareId');
+    if (!/^[a-f0-9]{32}$/.test(shareId)) {
+      return c.json({ error: 'Demo not found' }, 404);
+    }
+
+    const attemptsKey = 'demo_attempts:' + shareId;
+    const stored = await kv.get(attemptsKey);
+    const now = Date.now();
+    const fresh = !stored || !stored.first || now - stored.first > DEMO_UNLOCK_WINDOW_MS;
+    const attempts = fresh ? { count: 0, first: now } : stored;
+    if (attempts.count >= DEMO_UNLOCK_MAX_ATTEMPTS) {
+      return c.json({ error: 'Too many attempts. Please wait a few minutes and try again.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => ({}));
+    const password = typeof body?.password === 'string' ? body.password.slice(0, 128) : '';
+    if (!password) {
+      return c.json({ error: 'Password required' }, 400);
+    }
+
+    const allModels = await kv.getByPrefix('model:');
+    const model = allModels.find((m: any) => m?.isDemo === true && m?.publicShareId === shareId);
+    if (!model) {
+      return c.json({ error: 'Demo not found' }, 404);
+    }
+
+    if (!model.sharePasswordHash) {
+      // The password was removed while this page was open - just show it.
+      const payload = await buildDemoPayload(model);
+      return payload ? c.json(payload) : c.json({ error: 'Demo model file is unavailable' }, 404);
+    }
+
+    const actual = await hashSharePassword(password, model.sharePasswordSalt || '');
+    if (actual !== model.sharePasswordHash) {
+      await kv.set(attemptsKey, { ...attempts, count: attempts.count + 1 });
+      return c.json({ error: 'Wrong password' }, 401);
+    }
+
+    await kv.del(attemptsKey);
+    const payload = await buildDemoPayload(model);
+    if (!payload) {
+      return c.json({ error: 'Demo model file is unavailable' }, 404);
+    }
+    return c.json(payload);
+  } catch (error) {
+    console.error('Demo unlock error:', error);
+    return c.json({ error: 'Failed to unlock demo' }, 500);
   }
 });
 
@@ -2300,7 +2413,7 @@ app.get('/make-server-cf230d31/api/admin/audit-logs', async (c) => {
 // The site's contact form used to only open the visitor's mail app (mailto:), which
 // silently does nothing for anyone without one set up - enquiries were simply lost.
 // Enquiries are now stored here and listed in the admin dashboard.
-const ENQUIRY_LIMITS = { name: 120, email: 200, phone: 40, projectType: 120, message: 5000 };
+const ENQUIRY_LIMITS = { name: 120, email: 200, phone: 40, projectType: 120, plan: 120, message: 5000 };
 const ENQUIRY_STATUSES = ['new', 'replied', 'archived'] as const;
 
 app.post('/make-server-cf230d31/public/contact', async (c) => {
@@ -2322,6 +2435,7 @@ app.post('/make-server-cf230d31/public/contact', async (c) => {
       email: field('email'),
       phone: field('phone'),
       projectType: field('projectType'),
+      plan: field('plan'),
       message: field('message'),
     };
     if (!enquiry.name || !enquiry.message || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(enquiry.email)) {
@@ -2392,6 +2506,132 @@ app.patch('/make-server-cf230d31/api/admin/enquiries/:id', async (c) => {
   }
 });
 
+// --- Units / offers inventory -------------------------------------------------
+// The unit list is admin-owned and public to read: the workspace and the public
+// /demo/:shareId viewer both need it without a login, exactly like the demo model
+// endpoint above. Writes stay behind verifyAdmin and are sanitised here, because the
+// browser is never the source of truth for what a client is allowed to see.
+const MAX_UNIT_FLOORS = 40;
+const MAX_UNITS = 400;
+const MAX_TEXT = 120;
+
+function cleanText(value: unknown, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, MAX_TEXT);
+}
+
+function cleanNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitiseUnitsPayload(raw: any): any | null {
+  if (!raw || typeof raw !== 'object') return null;
+  if (!Array.isArray(raw.floors) || !Array.isArray(raw.units)) return null;
+
+  const seenLevels = new Set<number>();
+  const floors = raw.floors.slice(0, MAX_UNIT_FLOORS).map((f: any) => {
+    const level = Math.round(cleanNumber(f?.level, 0, -99, 999));
+    return { level, name: cleanText(f?.name) };
+  }).filter((f: any) => {
+    if (seenLevels.has(f.level)) return false;
+    seenLevels.add(f.level);
+    return true;
+  });
+
+  const units = raw.units.slice(0, MAX_UNITS).map((u: any, index: number) => {
+    const status = u?.status === 'reserved' || u?.status === 'sold' ? u.status : 'available';
+    const focus = u?.focus ?? {};
+    return {
+      id: cleanText(u?.id) || `u_${index}`,
+      code: cleanText(u?.code) || `Unit ${index + 1}`,
+      floor: Math.round(cleanNumber(u?.floor, floors[0]?.level ?? 1, -99, 999)),
+      faces: cleanText(u?.faces),
+      levels: Math.round(cleanNumber(u?.levels, 1, 1, 20)),
+      area: Math.round(cleanNumber(u?.area, 0, 0, 10_000_000)),
+      price: Math.round(cleanNumber(u?.price, 0, 0, 1_000_000_000_000)),
+      bedrooms: Math.round(cleanNumber(u?.bedrooms, 0, 0, 100)),
+      status,
+      focus: {
+        x: cleanNumber(focus?.x, 0, -5, 5),
+        y: cleanNumber(focus?.y, 0, -5, 5),
+        z: cleanNumber(focus?.z, 0.26, -5, 5),
+        zoom: cleanNumber(focus?.zoom, 0.9, 0.05, 20),
+        ...(Number.isFinite(focus?.alpha) ? { alpha: cleanNumber(focus.alpha, 0, -Math.PI * 4, Math.PI * 4) } : {}),
+        ...(Number.isFinite(focus?.beta) ? { beta: cleanNumber(focus.beta, 0, 0, Math.PI) } : {}),
+      },
+    };
+  });
+
+  // Only keep units whose floor still exists - the editor already enforces it, this is
+  // the belt-and-braces copy for direct API callers.
+  const validLevels = new Set(floors.map((f: any) => f.level));
+  return {
+    version: 1,
+    floors,
+    units: validLevels.size === 0 ? [] : units.filter((u: any) => validLevels.has(u.floor)),
+  };
+}
+
+// Where one model's inventory lives. Per model: 'units:<modelId>'. Before inventories
+// were per model everything sat in one global 'units_config' key - that key is still read
+// as the fallback, so a model with no inventory of its own shows what it showed before.
+const unitsKeyFor = (modelId?: string | null) => (modelId ? 'units:' + modelId : 'units_config');
+const isValidModelId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+
+// Public read: a model's published inventory (?model=<modelId>), no login.
+app.get('/make-server-cf230d31/public/units', async (c) => {
+  try {
+    const modelId = c.req.query('model');
+    if (isValidModelId(modelId)) {
+      const scoped = await kv.get(unitsKeyFor(modelId));
+      if (scoped) {
+        return c.json({ config: scoped, scope: 'model' });
+      }
+    }
+    const shared = await kv.get('units_config');
+    return c.json({ config: shared || null, scope: shared ? 'shared' : 'none' });
+  } catch (error) {
+    console.error('Units fetch error:', error);
+    return c.json({ error: 'Failed to fetch units' }, 500);
+  }
+});
+
+// Admin write: publish one model's inventory, or the shared fallback when no modelId is sent.
+app.put('/make-server-cf230d31/api/admin/units', async (c) => {
+  const { error, user } = await verifyAdmin(c.req.raw);
+  if (error) {
+    return c.json({ error }, 401);
+  }
+
+  try {
+    const body = await c.req.json();
+    const modelId = isValidModelId(body?.modelId) ? body.modelId : '';
+    const config = sanitiseUnitsPayload(body?.config ?? body);
+    if (!config) {
+      return c.json({ error: 'Invalid units configuration' }, 400);
+    }
+    const key = unitsKeyFor(modelId);
+    const stored = { ...config, ...(modelId ? { modelId } : {}), updatedAt: new Date().toISOString() };
+    await kv.set(key, stored);
+    await logAuditEvent(
+      user.id,
+      user.user_metadata?.username || user.email,
+      'UNITS_PUBLISHED',
+      key,
+      'Published ' + config.units.length + ' unit(s) across ' + config.floors.length + ' floor(s)' + (modelId ? ' for model ' + modelId : ' (shared)'),
+      c.req.header('cf-connecting-ip') || 'unknown',
+      c.req.header('user-agent') || 'unknown'
+    );
+    return c.json({ message: 'Units published', config: stored, scope: modelId ? 'model' : 'shared' });
+  } catch (error) {
+    console.error('Units publish error:', error);
+    return c.json({ error: 'Failed to save units' }, 500);
+  }
+});
+
 // Get admin settings
 app.get('/make-server-cf230d31/api/admin/settings', async (c) => {
   const { error, user } = await verifyAdmin(c.req.raw);
@@ -2410,8 +2650,7 @@ app.get('/make-server-cf230d31/api/admin/settings', async (c) => {
 });
 
 // Save admin settings
-app.put('/make-server-cf230d31/api/admin/settings', async (c) => {
-  const { error, user } = await verifyAdmin(c.req.raw);
+app.put('/make-server-cf230d31/api/admin/settings', async (c) => {  const { error, user } = await verifyAdmin(c.req.raw);
 
   if (error) {
     return c.json({ error }, 401);
@@ -2424,6 +2663,206 @@ app.put('/make-server-cf230d31/api/admin/settings', async (c) => {
   } catch (error) {
     console.error('Admin settings save error:', error);
     return c.json({ error: 'Failed to save settings' }, 500);
+  }
+});
+
+// ---- Site plot map (one per model) --------------------------------------
+
+const plotMapKeyFor = (modelId: string) => 'plotmap:' + modelId;
+const MAX_PLOTMAP_IMAGE_CHARS = 4_000_000; // ~3 MB of base64 drawing
+
+app.get('/make-server-cf230d31/public/plotmap', async (c) => {
+  const modelId = c.req.query('model');
+  if (!isValidModelId(modelId)) return c.json({ config: null });
+  try {
+    const config = await kv.get(plotMapKeyFor(modelId));
+    if (config) c.header('Cache-Control', 'public, max-age=60');
+    return c.json({ config: config || null });
+  } catch (error) {
+    console.error('Plot map fetch error:', error);
+    return c.json({ error: 'Failed to fetch the plot map' }, 500);
+  }
+});
+
+app.put('/make-server-cf230d31/api/admin/plotmap', async (c) => {
+  const { error, user } = await verifyAdmin(c.req.raw);
+  if (error) return c.json({ error }, 401);
+
+  try {
+    const body = await c.req.json();
+    const modelId = isValidModelId(body?.modelId) ? body.modelId : '';
+    if (!modelId) return c.json({ error: 'modelId is required' }, 400);
+    const raw = body?.config;
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.plots)) {
+      return c.json({ error: 'Invalid plot map' }, 400);
+    }
+    if (typeof raw.image !== 'string' || raw.image.length > MAX_PLOTMAP_IMAGE_CHARS) {
+      return c.json({ error: 'The drawing is too large to store - re-upload it as a JPEG' }, 413);
+    }
+
+    const toNum = (value: unknown, fallback = 0) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
+    const plots = raw.plots.slice(0, 500).map((plot: any) => ({
+      id: typeof plot?.id === 'string' ? plot.id.slice(0, 64) : String(Math.random()).slice(2),
+      number: typeof plot?.number === 'string' ? plot.number.slice(0, 40) : '',
+      points: Array.isArray(plot?.points)
+        ? plot.points.slice(0, 60).map((p: any) => ({ x: toNum(p?.x), y: toNum(p?.y) }))
+        : [],
+      areaSqm: toNum(plot?.areaSqm),
+      price: toNum(plot?.price),
+      status: plot?.status === 'reserved' || plot?.status === 'sold' ? plot.status : 'available',
+      ...(typeof plot?.note === 'string' && plot.note ? { note: plot.note.slice(0, 200) } : {}),
+    }));
+
+    const stored = {
+      version: 1,
+      realWidthM: toNum(raw.realWidthM),
+      imageWidthPx: toNum(raw.imageWidthPx),
+      imageHeightPx: toNum(raw.imageHeightPx),
+      image: raw.image,
+      plots,
+      transform: {
+        offsetX: toNum(raw?.transform?.offsetX),
+        offsetZ: toNum(raw?.transform?.offsetZ),
+        rotationDeg: toNum(raw?.transform?.rotationDeg),
+      },
+      updatedAt: new Date().toISOString(),
+      modelId,
+    };
+
+    await kv.set(plotMapKeyFor(modelId), stored);
+    await logAuditEvent(
+      user.id,
+      user.user_metadata?.username || user.email,
+      'PLOTMAP_PUBLISHED',
+      plotMapKeyFor(modelId),
+      'Published ' + plots.length + ' plot(s) for model ' + modelId,
+      c.req.header('cf-connecting-ip') || 'unknown',
+      c.req.header('user-agent') || 'unknown'
+    );
+    return c.json({ config: stored });
+  } catch (error) {
+    console.error('Plot map publish error:', error);
+    return c.json({ error: 'Failed to save the plot map' }, 500);
+  }
+});
+
+// ---- 360° tour viewpoints (one row per viewpoint) ------------------------
+
+const panoramaKeyFor = (modelId: string, id: string) => 'panorama:' + modelId + ':' + id;
+const isValidPanoramaId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+const MAX_PANORAMA_FACE_CHARS = 600_000; // one 720px JPEG face
+
+app.get('/make-server-cf230d31/public/panoramas', async (c) => {
+  const modelId = c.req.query('model');
+  if (!isValidModelId(modelId)) return c.json({ views: [] });
+  try {
+    const rows = await kv.getByPrefix('panorama:' + modelId + ':');
+    const views = rows
+      .filter((row: any) => row && typeof row.id === 'string')
+      .map((row: any) => ({
+        id: row.id,
+        name: row.name || 'Viewpoint',
+        position: row.position || { x: 0, y: 0, z: 0 },
+        yawDeg: Number(row.yawDeg) || 0,
+        updatedAt: row.updatedAt || null,
+      }))
+      .sort((a: any, b: any) => String(a.updatedAt).localeCompare(String(b.updatedAt)));
+    return c.json({ views });
+  } catch (error) {
+    console.error('Panorama list error:', error);
+    return c.json({ error: 'Failed to fetch the tour' }, 500);
+  }
+});
+
+app.get('/make-server-cf230d31/public/panorama', async (c) => {
+  const modelId = c.req.query('model');
+  const id = c.req.query('id');
+  if (!isValidModelId(modelId) || !isValidPanoramaId(id)) return c.json({ view: null });
+  try {
+    const view = await kv.get(panoramaKeyFor(modelId, id));
+    if (view) c.header('Cache-Control', 'public, max-age=300');
+    return c.json({ view: view || null });
+  } catch (error) {
+    console.error('Panorama fetch error:', error);
+    return c.json({ error: 'Failed to fetch the view' }, 500);
+  }
+});
+
+app.put('/make-server-cf230d31/api/admin/panorama', async (c) => {
+  const { error } = await verifyAdmin(c.req.raw);
+  if (error) return c.json({ error }, 401);
+
+  try {
+    const body = await c.req.json();
+    const modelId = isValidModelId(body?.modelId) ? body.modelId : '';
+    const view = body?.view;
+    if (!modelId || !view || !isValidPanoramaId(view.id)) {
+      return c.json({ error: 'modelId and a valid view.id are required' }, 400);
+    }
+    if (!Array.isArray(view.faces) || view.faces.length !== 6) {
+      return c.json({ error: 'A 360 view needs exactly six faces' }, 400);
+    }
+    const faces = view.faces.map((face: unknown) => (typeof face === 'string' ? face : ''));
+    if (faces.some((face: string) => !face || face.length > MAX_PANORAMA_FACE_CHARS)) {
+      return c.json({ error: 'A captured face is too large to store' }, 413);
+    }
+
+    const stored = {
+      id: view.id,
+      name: typeof view.name === 'string' && view.name ? view.name.slice(0, 80) : 'Viewpoint',
+      position: {
+        x: Number(view?.position?.x) || 0,
+        y: Number(view?.position?.y) || 0,
+        z: Number(view?.position?.z) || 0,
+      },
+      yawDeg: Number(view.yawDeg) || 0,
+      faces,
+      updatedAt: new Date().toISOString(),
+      modelId,
+    };
+
+    await kv.set(panoramaKeyFor(modelId, view.id), stored);
+    return c.json({ view: stored });
+  } catch (error) {
+    console.error('Panorama save error:', error);
+    return c.json({ error: 'Failed to save the view' }, 500);
+  }
+});
+
+app.delete('/make-server-cf230d31/api/admin/panorama', async (c) => {
+  const { error } = await verifyAdmin(c.req.raw);
+  if (error) return c.json({ error }, 401);
+
+  try {
+    const modelId = c.req.query('model');
+    const id = c.req.query('id');
+    if (!isValidModelId(modelId) || !isValidPanoramaId(id)) {
+      return c.json({ error: 'model and id are required' }, 400);
+    }
+    await kv.del(panoramaKeyFor(modelId, id));
+    return c.json({ message: 'Viewpoint removed' });
+  } catch (error) {
+    console.error('Panorama delete error:', error);
+    return c.json({ error: 'Failed to remove the view' }, 500);
+  }
+});
+
+// Public read of the package prices and payment links saved from the admin dashboard.
+// Only the `packages` slice of admin_settings is exposed - never the rest of the settings
+// blob (notification prefs, profile, storage config). The site falls back to its shipped
+// defaults when this is empty or unreachable.
+app.get('/make-server-cf230d31/public/pricing', async (c) => {
+  try {
+    const settings = await kv.get('admin_settings');
+    const packages = settings && typeof settings === 'object' ? (settings as any).packages ?? null : null;
+    if (packages) {
+      c.header('Cache-Control', 'public, max-age=60');
+    }
+    return c.json({ packages, updatedAt: (settings as any)?.pricingUpdatedAt ?? null });
+  } catch (error) {
+    console.error('Pricing fetch error:', error);
+    return c.json({ error: 'Failed to fetch pricing' }, 500);
   }
 });
 

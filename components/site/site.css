@@ -452,8 +452,17 @@ html.lenis body {
 
 @media (max-width: 991px) {
   .nv-nav__links,
-  .nv-nav__r > :not(.nv-nav__menu) {
+  /* Only the Workspace button leaves the bar - Login used to be hidden with it, which left
+     phones and tablets with no way to sign in except opening the Menu. */
+  .nv-nav__r > button:not(.nv-nav__menu) {
     display: none;
+  }
+  .nv-nav__r {
+    gap: 1.15rem;
+  }
+  .nv-nav__r > a.nv-nav__link {
+    display: inline-flex;
+    align-items: center;
   }
   .nv-nav__menu {
     display: inline-block;
@@ -1599,4 +1608,254 @@ body:has(.nv-site) [data-slot='dialog-content'] {
   z-index: 1;
   pointer-events: none;
   background: linear-gradient(0deg, rgba(20, 20, 20, 0.55), rgba(20, 20, 20, 0));
+}
+
+/* ---------- Pricing ---------- */
+
+.nv-pricegrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem;
+  padding: 0 var(--nv-gutter) 5rem;
+  align-items: stretch;
+}
+
+.nv-price {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.75rem 1.5rem;
+  background: var(--nv-travertin);
+  border: 1px solid rgba(26, 26, 26, 0.16);
+  border-radius: 2.5px;
+}
+.nv-price.is-featured {
+  background: var(--nv-ink);
+  color: var(--nv-mist);
+  border-color: var(--nv-ink);
+}
+.nv-price__num {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  color: rgba(26, 26, 26, 0.55);
+}
+.nv-price.is-featured .nv-price__num {
+  color: rgba(236, 234, 234, 0.6);
+}
+.nv-price__flag {
+  color: var(--nv-red);
+}
+.nv-price__name {
+  font-family: var(--nv-display);
+  font-stretch: 115%;
+  font-weight: 700;
+  font-size: 1.875rem;
+  line-height: 1;
+  letter-spacing: -0.005em;
+  text-transform: uppercase;
+  margin: 0;
+}
+.nv-price__amount {
+  font-family: var(--nv-display);
+  font-stretch: 110%;
+  font-weight: 700;
+  font-size: clamp(1.875rem, 2.6vw, 2.5rem);
+  line-height: 1;
+  margin: 0;
+}
+.nv-price__amount span {
+  font-family: var(--nv-body);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-left: 0.45rem;
+  opacity: 0.6;
+}
+.nv-price__tag {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  margin: 0;
+  min-height: 2.8em;
+  opacity: 0.85;
+}
+.nv-price__list {
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  flex: 1;
+}
+.nv-price__list li {
+  border-top: 1px solid rgba(26, 26, 26, 0.16);
+  padding: 0.6rem 0;
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+.nv-price__list li::before {
+  content: '—';
+  color: var(--nv-red);
+  margin-right: 0.5rem;
+}
+.nv-price.is-featured .nv-price__list li {
+  border-top-color: rgba(236, 234, 234, 0.18);
+}
+.nv-price__meta {
+  opacity: 0.65;
+}
+.nv-price__cta {
+  display: grid;
+  gap: 0.85rem;
+  justify-items: start;
+  margin-top: 0.25rem;
+}
+.nv-price__cta .nv-btn {
+  width: 100%;
+  justify-content: center;
+}
+.nv-price.is-featured .nv-textbtn {
+  color: var(--nv-mist);
+  text-decoration-color: rgba(236, 234, 234, 0.4);
+}
+
+.nv-incl {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin: 3rem 0 0;
+  padding: 0;
+  border-top: 1px solid rgba(26, 26, 26, 0.22);
+}
+.nv-incl li {
+  padding: 1.5rem 1.75rem 1.5rem 0;
+  border-bottom: 1px solid rgba(26, 26, 26, 0.22);
+}
+.nv-incl__num {
+  display: block;
+  margin-bottom: 0.75rem;
+  opacity: 0.6;
+}
+.nv-incl__title {
+  font-family: var(--nv-display);
+  font-stretch: 112%;
+  font-weight: 700;
+  font-size: 1.0625rem;
+  line-height: 1.05;
+  text-transform: uppercase;
+  margin: 0 0 0.5rem;
+}
+.nv-incl__body {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  margin: 0;
+  max-width: 24rem;
+  opacity: 0.85;
+}
+
+.nv-section--dark .nv-incl,
+.nv-section--ink .nv-incl {
+  border-top-color: rgba(236, 234, 234, 0.22);
+}
+.nv-section--dark .nv-incl li,
+.nv-section--ink .nv-incl li {
+  border-bottom-color: rgba(236, 234, 234, 0.22);
+}
+
+.nv-steps {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.75rem;
+  margin: 3rem 0 0;
+  padding: 0;
+}
+.nv-steps li {
+  border-top: 1px solid var(--nv-red);
+  padding-top: 1rem;
+}
+.nv-steps__num {
+  display: block;
+  font-family: var(--nv-display);
+  font-stretch: 115%;
+  font-weight: 700;
+  font-size: 2.25rem;
+  line-height: 0.9;
+  margin-bottom: 0.85rem;
+  color: var(--nv-red);
+}
+
+.nv-faq {
+  border-top: 1px solid rgba(26, 26, 26, 0.22);
+}
+.nv-faq details {
+  border-bottom: 1px solid rgba(26, 26, 26, 0.22);
+}
+.nv-faq summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 1.2rem 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  font-family: var(--nv-display);
+  font-stretch: 112%;
+  font-weight: 700;
+  font-size: 1.0625rem;
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+.nv-faq summary::-webkit-details-marker {
+  display: none;
+}
+.nv-faq summary::after {
+  content: '+';
+  color: var(--nv-red);
+  font-size: 1.25rem;
+  line-height: 1;
+  flex: none;
+}
+.nv-faq details[open] summary::after {
+  content: '–';
+}
+.nv-faq p {
+  margin: 0;
+  padding: 0 0 1.4rem;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  max-width: 46rem;
+  opacity: 0.9;
+}
+
+.nv-planchip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+  padding: 0.85rem 1rem;
+  border-left: 2px solid var(--nv-red);
+  background: rgba(26, 26, 26, 0.06);
+}
+
+@media (max-width: 1180px) {
+  .nv-pricegrid {
+    grid-template-columns: 1fr;
+    max-width: 40rem;
+    margin-inline: auto;
+  }
+  .nv-price__tag {
+    min-height: 0;
+  }
+  .nv-incl,
+  .nv-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .nv-incl,
+  .nv-steps {
+    grid-template-columns: 1fr;
+  }
 }

@@ -8,6 +8,7 @@ import { Home } from '../components/Home';
 import { Login } from '../components/Login';
 import { ProjectsPage } from '../components/site/ProjectsPage';
 import { FeaturesPage } from '../components/site/FeaturesPage';
+import { PricingPage } from '../components/site/PricingPage';
 import { ProcessPage } from '../components/site/ProcessPage';
 import { ContactPage } from '../components/site/ContactPage';
 import { NotFoundPage } from '../components/site/NotFoundPage';
@@ -85,6 +86,7 @@ const mapPathToPage = (path: string): string => {
   if (normalized === '/login') return 'login';
   if (normalized === '/projects') return 'projects';
   if (normalized === '/features') return 'features';
+  if (normalized === '/pricing') return 'pricing';
   if (normalized === '/process') return 'process';
   if (normalized === '/contact') return 'contact';
   if (normalized === '/privacy') return 'privacy';
@@ -127,6 +129,7 @@ const mapPageToPath = (page: string): string => {
   if (page === 'login') return '/login';
   if (page === 'projects') return '/projects';
   if (page === 'features') return '/features';
+  if (page === 'pricing') return '/pricing';
   if (page === 'process') return '/process';
   if (page === 'contact') return '/contact';
   if (page === 'privacy') return '/privacy';
@@ -171,6 +174,7 @@ const PAGE_META: Record<string, [title: string, description?: string]> = {
   '/home': [SITE_NAME],
   '/projects': ['Projects', 'Residential, commercial, healthcare, hospitality and interior projects designed and built by Navish.'],
   '/features': ['Features', 'The tools inside the Navish 3D workspace - simulation, analysis, collaboration and immersive VR review.'],
+  '/pricing': ['Pricing', 'Fixed-scope 3D walkthrough packages - what each one includes, what it costs and how a project runs, in INR.'],
   '/process': ['Our process', 'From first sketch to the keys in your hand - how Navish designs and builds, step by step.'],
   '/contact': ['Contact', 'Tell us about your project. Share a few details and we will arrange a first conversation.'],
   '/privacy': ['Privacy policy', 'How Navish Studio Architects collects, uses and protects your personal information, and the rights you have.'],
@@ -178,6 +182,8 @@ const PAGE_META: Record<string, [title: string, description?: string]> = {
   '/admin/login': ['Admin log in'],
   '/client/login': ['Client log in'],
   '/workspace': ['3D workspace'],
+  // Dev-only sign-in-free workspace route (see the import.meta.env.DEV route block).
+  '/workspace-ui': ['3D workspace'],
   '/tools-features': ['Documentation'],
 };
 
@@ -515,6 +521,7 @@ export default function AppLayout() {
       <Route path="/login" element={<Login />} />
       <Route path="/projects" element={<ProjectsPage />} />
       <Route path="/features" element={<FeaturesPage />} />
+      <Route path="/pricing" element={<PricingPage />} />
       <Route path="/process" element={<ProcessPage />} />
       <Route path="/contact" element={<ContactPage />} />
       <Route path="/privacy" element={<PrivacyPage />} />
@@ -563,6 +570,18 @@ export default function AppLayout() {
           <Route path="/button-test-runner" element={<Suspense fallback={<RouteLoadingFallback />}><ButtonTestRunner /></Suspense>} />
           <Route path="/comprehensive-button-test" element={<Suspense fallback={<RouteLoadingFallback />}><ComprehensiveButtonTest /></Suspense>} />
           <Route path="/button-function-test" element={<Suspense fallback={<RouteLoadingFallback />}><ButtonFunctionTest /></Suspense>} />
+          {/* Sign-in-free look at the real workspace chrome (same component the /workspace
+              route renders) for local UI work. Dev builds only - production never has
+              this route, and it grants no data access beyond what a signed-out visitor
+              already gets. */}
+          <Route
+            path="/workspace-ui"
+            element={
+              <Suspense fallback={<RouteLoadingFallback />}>
+                <BabylonWorkspace workspaceId="workspace-ui" />
+              </Suspense>
+            }
+          />
         </>
       )}
       <Route path="/tool/:toolId" element={<ToolPageRoute />} />

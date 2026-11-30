@@ -57,12 +57,10 @@ export const useWorkspaceState = (initialWorkspaceId: string): WorkspaceState =>
   const [statsVisible, setStatsVisible] = useState<boolean>(false);
   const [animationManager] = useState<AnimationManager | null>(null);
   const [topBarVisible, setTopBarVisible] = useState<boolean>(true);
-  // Starts closed on phones: open by default it covered the entire 3D view, so the
-  // first thing a mobile visitor saw was a tool list with no model. The toggle still
-  // opens it.
-  const [leftPanelVisible, setLeftPanelVisible] = useState<boolean>(
-    () => typeof window === 'undefined' || window.innerWidth >= 768
-  );
+  // Starts closed everywhere: the workspace opens on the model alone, with the glass bar
+  // as the only chrome. Opening tools is an explicit action (bar toggle, the left edge
+  // tab, or the H shortcut), so the 3D view is never pushed aside or covered on first load.
+  const [leftPanelVisible, setLeftPanelVisible] = useState<boolean>(false);
   const [rightPanelVisible, setRightPanelVisible] = useState<boolean>(false);
   const [bottomPanelVisible, setBottomPanelVisible] = useState<boolean>(false);
   const [showFloatingToolbar, setShowFloatingToolbar] = useState<boolean>(true);

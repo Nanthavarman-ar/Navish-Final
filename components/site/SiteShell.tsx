@@ -49,6 +49,7 @@ export function SiteLink({
 const NAV_LINKS: Array<[string, string]> = [
   ['/projects', 'Projects'],
   ['/features', 'Features'],
+  ['/pricing', 'Pricing'],
   ['/process', 'Process'],
   ['/contact', 'Contact'],
 ];

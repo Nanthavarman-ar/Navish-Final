@@ -1,0 +1,242 @@
+import React from 'react';
+import { SAMPLE_FLOORS, SAMPLE_UNITS, type FloorConfig, type UnitInfo } from './unitsData';
+import { fetchPublishedUnits, publishUnits } from './unitsRemote';
+
+/**
+ * Admin-owned unit inventory, **per model**: Supabase is the source of truth, localStorage
+ * is only a cache so the panel paints instantly and still works offline.
+ *
+ *   admin  -> edits publish to /api/admin/units with that model's id (debounced)
+ *   client -> reads /public/units?model=<id>, read-only, falls back to the cached copy
+ *
+ * A model with no inventory of its own falls back server-side to the shared list, so any
+ * project that was published before inventories were per model keeps showing it.
+ *
+ * An empty inventory is a valid published state (units not released yet), so "nothing
+ * fetched" and "everything cleared" stay distinguishable: `null` means unknown, `[]` means
+ * published-empty.
+ */
+
+export interface UnitsConfig {
+  version: 1;
+  floors: FloorConfig[];
+  units: UnitInfo[];
+  updatedAt?: string;
+  modelId?: string;
+}
+
+export type UnitsSyncStatus = 'loading' | 'cloud' | 'local' | 'saving' | 'error';
+
+export const UNITS_CONFIG_KEY = 'naviz.units.config.v1';
+
+const cacheKeyFor = (modelId?: string | null): string =>
+  modelId ? `${UNITS_CONFIG_KEY}:${modelId}` : UNITS_CONFIG_KEY;
+
+export function defaultUnitsConfig(): UnitsConfig {
+  return {
+    version: 1,
+    floors: SAMPLE_FLOORS.map((f) => ({ ...f })),
+    units: SAMPLE_UNITS.map((u) => ({ ...u, focus: { ...u.focus } })),
+  };
+}
+
+/** A site with no published inventory: the panel shows an empty state, not fake units. */
+export function emptyUnitsConfig(): UnitsConfig {
+  return { version: 1, floors: [], units: [] };
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/** Tolerant of older/partial payloads - never let a bad blob break the workspace. */
+export function sanitiseUnitsConfig(raw: unknown): UnitsConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<UnitsConfig>;
+  if (!Array.isArray(candidate.floors) || !Array.isArray(candidate.units)) return null;
+
+  const floors: FloorConfig[] = candidate.floors
+    .filter((f): f is FloorConfig => !!f && isFiniteNumber(f.level) && typeof f.name === 'string')
+    .map((f) => ({ level: f.level, name: f.name }));
+
+  const validLevels = new Set(floors.map((f) => f.level));
+  const units: UnitInfo[] = candidate.units
+    .filter((u): u is UnitInfo => !!u && typeof u.id === 'string' && typeof u.code === 'string')
+    .map((u) => ({
+      id: u.id,
+      code: u.code,
+      floor: isFiniteNumber(u.floor) ? u.floor : floors[0]?.level ?? 1,
+      faces: typeof u.faces === 'string' ? u.faces : '',
+      levels: isFiniteNumber(u.levels) ? u.levels : 1,
+      area: isFiniteNumber(u.area) ? u.area : 0,
+      price: isFiniteNumber(u.price) ? u.price : 0,
+      bedrooms: isFiniteNumber(u.bedrooms) ? u.bedrooms : 0,
+      status: (u.status === 'reserved' || u.status === 'sold' ? u.status : 'available') as UnitInfo['status'],
+      focus: {
+        x: isFiniteNumber(u.focus?.x) ? u.focus.x : 0,
+        y: isFiniteNumber(u.focus?.y) ? u.focus.y : 0,
+        z: isFiniteNumber(u.focus?.z) ? u.focus.z : 0.26,
+        zoom: isFiniteNumber(u.focus?.zoom) ? u.focus.zoom : 0.9,
+        alpha: isFiniteNumber(u.focus?.alpha) ? u.focus.alpha : undefined,
+        beta: isFiniteNumber(u.focus?.beta) ? u.focus.beta : undefined,
+      },
+    }))
+    // Drop units whose floor was deleted, so the panel never shows an orphan.
+    .filter((u) => validLevels.size === 0 || validLevels.has(u.floor));
+
+  return {
+    version: 1,
+    floors,
+    units,
+    ...(typeof candidate.updatedAt === 'string' ? { updatedAt: candidate.updatedAt } : {}),
+    ...(typeof candidate.modelId === 'string' ? { modelId: candidate.modelId } : {}),
+  };
+}
+
+// --- Local cache ----------------------------------------------------------
+
+function readCache(modelId?: string | null): UnitsConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(cacheKeyFor(modelId));
+    if (!raw) return null;
+    return sanitiseUnitsConfig(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(config: UnitsConfig, modelId?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(cacheKeyFor(modelId), JSON.stringify(config));
+  } catch {
+    // Storage full / disabled (private mode): in-memory state still works this session.
+  }
+}
+
+/** Cached copy for this model, or the built-in sample when this device has never seen it. */
+export function loadUnitsConfig(modelId?: string | null): UnitsConfig {
+  return readCache(modelId) ?? defaultUnitsConfig();
+}
+
+export function saveUnitsConfig(config: UnitsConfig, modelId?: string | null): void {
+  writeCache(config, modelId);
+}
+
+// --- Hook -----------------------------------------------------------------
+
+export interface UseUnitsConfigResult {
+  config: UnitsConfig;
+  setConfig: (next: UnitsConfig) => void;
+  reset: () => void;
+  /** Where the current data came from / whether the last publish succeeded. */
+  status: UnitsSyncStatus;
+  errorMessage: string | null;
+  /** 'model' = this model's own inventory, 'shared' = the project-wide fallback. */
+  scope: 'model' | 'shared' | 'none';
+}
+
+const PUBLISH_DEBOUNCE_MS = 700;
+
+export function useUnitsConfig(
+  options: { canPublish?: boolean; modelId?: string | null } = {},
+): UseUnitsConfigResult {
+  const { canPublish = false, modelId = null } = options;
+  const [config, setConfigState] = React.useState<UnitsConfig>(() => loadUnitsConfig(modelId));
+  const [status, setStatus] = React.useState<UnitsSyncStatus>('loading');
+  const [scope, setScope] = React.useState<'model' | 'shared' | 'none'>('none');
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  // Once the admin starts editing, an in-flight fetch must not overwrite their work.
+  const dirtyRef = React.useRef(false);
+  const saveTimerRef = React.useRef<number | null>(null);
+  const modelIdRef = React.useRef(modelId);
+  modelIdRef.current = modelId;
+
+  // Load this model's inventory; re-runs when a different model is opened.
+  React.useEffect(() => {
+    const controller = new AbortController();
+    dirtyRef.current = false;
+    setConfigState(loadUnitsConfig(modelId));
+    setScope('none');
+    setStatus('loading');
+
+    fetchPublishedUnits(modelId, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted || dirtyRef.current) return;
+        if (result.config) {
+          setConfigState(result.config);
+          writeCache(result.config, modelId);
+          setScope(result.scope);
+          setStatus('cloud');
+        } else {
+          // Nothing published yet (for this model or shared): keep the local copy.
+          setStatus('local');
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setStatus('local');
+      });
+    return () => controller.abort();
+  }, [modelId]);
+
+  const publish = React.useCallback(async (next: UnitsConfig) => {
+    try {
+      setStatus('saving');
+      const stored = await publishUnits(next, modelIdRef.current);
+      setConfigState(stored);
+      writeCache(stored, modelIdRef.current);
+      setScope(modelIdRef.current ? 'model' : 'shared');
+      setStatus('cloud');
+      setErrorMessage(null);
+    } catch (error) {
+      setStatus('error');
+      setErrorMessage(error instanceof Error ? error.message : 'Could not publish units');
+    }
+  }, []);
+
+  const setConfig = React.useCallback((next: UnitsConfig) => {
+    dirtyRef.current = true;
+    setConfigState(next);
+    writeCache(next, modelIdRef.current);
+    if (!canPublish) return;
+
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void publish(next);
+    }, PUBLISH_DEBOUNCE_MS);
+  }, [canPublish, publish]);
+
+  const reset = React.useCallback(() => {
+    setConfig(defaultUnitsConfig());
+  }, [setConfig]);
+
+  // Flush a pending publish on unmount so a quick close doesn't drop the last edit.
+  React.useEffect(() => () => {
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+  }, []);
+
+  // Keep other tabs / the public viewer window in sync with local edits.
+  React.useEffect(() => {
+    const key = cacheKeyFor(modelId);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== key) return;
+      const next = readCache(modelId);
+      if (next) setConfigState(next);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [modelId]);
+
+  return { config, setConfig, reset, status, errorMessage, scope };
+}
+
+/** Floors in display order, regardless of how the admin entered them. */
+export function sortedFloors(config: UnitsConfig): FloorConfig[] {
+  return [...config.floors].sort((a, b) => a.level - b.level);
+}
+
+export function unitsOnFloor(config: UnitsConfig, level: number): UnitInfo[] {
+  return config.units.filter((u) => u.floor === level);
+}
