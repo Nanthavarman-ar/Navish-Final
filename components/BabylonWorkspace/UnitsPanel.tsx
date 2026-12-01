@@ -140,7 +140,7 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                     ? ({
                         loading: 'Loading published units…',
                         saving: 'Publishing changes…',
-                        cloud: 'Published · clients see exactly this',
+                        cloud: 'Saved for this model · its client link shows exactly this',
                         local: 'Saved on this device only',
                         error: syncError ? `Not published: ${syncError}` : 'Not published',
                       }[syncStatus ?? 'local'])
@@ -184,8 +184,13 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                     <p className="px-1 text-[11px] text-white/40">No floors yet.</p>
                   )}
                   <div className="space-y-1.5">
-                    {floors.map((f) => (
-                      <div key={f.level} className="nz-unit-card flex items-center gap-1.5 rounded-lg px-2 py-1.5">
+                    {/* Keyed by the floor's position in the stored array, not by its level
+                        number: keying by level remounted the row the instant the number
+                        changed, which dropped focus mid-typing and made editing a level
+                        number look impossible (typing "2" then "3" ended up as "2", and
+                        the row jumped places). */}
+                    {config.floors.map((f, index) => (
+                      <div key={index} className="nz-unit-card flex items-center gap-1.5 rounded-lg px-2 py-1.5">
                         <input
                           type="number"
                           value={f.level}
@@ -194,7 +199,7 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                             if (!Number.isFinite(next)) return;
                             onChange({
                               ...config,
-                              floors: config.floors.map((x) => (x.level === f.level ? { ...x, level: next } : x)),
+                              floors: config.floors.map((x, i) => (i === index ? { ...x, level: next } : x)),
                               units: config.units.map((u) => (u.floor === f.level ? { ...u, floor: next } : u)),
                             });
                             if (floor === f.level) setFloor(next);
@@ -207,7 +212,7 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                           value={f.name}
                           onChange={(e) => onChange({
                             ...config,
-                            floors: config.floors.map((x) => (x.level === f.level ? { ...x, name: e.target.value } : x)),
+                            floors: config.floors.map((x, i) => (i === index ? { ...x, name: e.target.value } : x)),
                           })}
                           placeholder="Floor name"
                           className="nz-input flex-1 min-w-0"
@@ -217,7 +222,7 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                           type="button"
                           onClick={() => onChange({
                             ...config,
-                            floors: config.floors.filter((x) => x.level !== f.level),
+                            floors: config.floors.filter((_, i) => i !== index),
                             units: config.units.filter((u) => u.floor !== f.level),
                           })}
                           className="p-1 text-white/40 hover:text-red-300"

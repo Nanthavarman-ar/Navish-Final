@@ -1,5 +1,5 @@
 import { Scene, Camera, ArcRotateCamera, FreeCamera, WebXRDefaultExperience, WebXRState, WebXRCamera, WebXRFeaturesManager, WebXRFeatureName, WebXRControllerComponent, WebXRInputSource, Vector3, Quaternion, AbstractMesh, TransformNode, Mesh, LinesMesh, MeshBuilder, StandardMaterial, Color3, Color4, Ray, Node } from '@babylonjs/core';
-import { AdvancedDynamicTexture, StackPanel, TextBlock, Button, Rectangle } from '@babylonjs/gui';
+import { AdvancedDynamicTexture, StackPanel, TextBlock, Button, Rectangle, Ellipse, Control } from '@babylonjs/gui';
 import { AR_MODEL_SPACE_NAME, MODEL_ANCHORED_OVERLAY_RE, VR_WORLD_SHIFT_ROOT_NAME } from './utils/xrModelSpace';
 import { isLiveTransform } from './utils/liveTransform';
 
@@ -201,7 +201,25 @@ export class XRManager {
   // TEMPORARY DIAGNOSTIC OVERLAY - see the call site in configureXRFeatures for why this
   // exists (real-device VR/AR spawn-position verification with no cable/ADB needed). Flip
   // to false (or delete this whole feature) once that's resolved.
-  private static readonly XR_DEBUG_OVERLAY = true;
+  private static readonly XR_DEBUG_OVERLAY = false;
+
+  // AR auto-placement targets (metres): the whole model is fitted into roughly this size,
+  // then stood this far in front of the user. See placeInFrontOfCamera.
+  //
+  // 1.1 m read as "the building vanished": on a phone held at chest height that is a
+  // thumbnail a couple of metres away, and any site/terrain plane folded into the fit
+  // shrank the actual house further. 1.6 m at 1.5 m stand-off is comfortably visible
+  // without filling the whole screen the way the authored 1:1 size did.
+  private static readonly AR_AUTO_FIT_SIZE_M = 1.6;
+  private static readonly AR_MIN_STANDOFF_M = 1.5;
+  // Never let an automatic fit end up smaller than this across - a speck is worse than a
+  // slightly oversized model the user can pinch down.
+  private static readonly AR_MIN_FITTED_SIZE_M = 0.5;
+  private static readonly AR_MAX_STANDOFF_M = 12;
+  // The smallest scale placement accepts. Much lower than it looks: models exported in
+  // centimetres (or with one stray far-away mesh) are hundreds of units across, and a 1%
+  // floor - the previous value - could not get them down to phone-screen size at all.
+  private static readonly MIN_PLACEMENT_SCALE = 0.0005;
   private xrDebugMesh: Mesh | null = null;
   private xrDebugAdt: AdvancedDynamicTexture | null = null;
   private xrDebugText: TextBlock | null = null;
@@ -353,6 +371,137 @@ export class XRManager {
     return items;
   }
 
+  // 3D panel chrome shared by the VR wrist menu and the AR control panel.
+  //
+  // Babylon GUI has no stylesheet, so the workspace's "futuristic glass" look (rounded
+  // card, hairline cyan border, accent strip, status LEDs, generous type) is rebuilt from
+  // primitives. Everything is deliberately larger and higher-contrast than a desktop
+  // panel: inside a headset this is read at arm's length through lenses, and thin grey
+  // text on a dark card is the fastest way to make a VR UI feel broken.
+  private createXRPanelCard(adt: AdvancedDynamicTexture): Rectangle {
+    adt.background = '';
+    const card = new Rectangle('xrPanelCard');
+    card.width = '100%';
+    card.height = '100%';
+    card.cornerRadius = 40;
+    card.thickness = 3;
+    card.color = 'rgba(90, 200, 255, 0.5)';
+    card.background = 'rgba(8, 13, 22, 0.95)';
+    adt.addControl(card);
+
+    // Short accent bar, the same cyan the desktop UI uses for "active".
+    const accent = new Rectangle('xrPanelAccent');
+    accent.width = '30%';
+    accent.height = '5px';
+    accent.thickness = 0;
+    accent.cornerRadius = 3;
+    accent.background = '#38bdf8';
+    accent.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    accent.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+    accent.left = '30px';
+    accent.top = '22px';
+    card.addControl(accent);
+    return card;
+  }
+
+  private createXRTitle(panel: StackPanel, title: string, subtitle?: string): void {
+    const heading = new TextBlock('vrMenuTitle', title);
+    heading.color = '#eaf6ff';
+    heading.fontSize = 34;
+    heading.fontStyle = 'bold';
+    heading.height = '46px';
+    heading.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    heading.paddingLeft = '8px';
+    panel.addControl(heading);
+    if (subtitle) {
+      const sub = new TextBlock(undefined, subtitle);
+      sub.color = 'rgba(190, 216, 240, 0.6)';
+      sub.fontSize = 18;
+      sub.height = '32px';
+      sub.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+      sub.paddingLeft = '8px';
+      panel.addControl(sub);
+    }
+  }
+
+  // One toggle row: status LED + label + ON/OFF chip inside an accent-bordered button.
+  private createXRRowButton(id: string, label: string, isOn: boolean, onPress: () => void): Button {
+    const button = Button.CreateSimpleButton(id, '');
+    button.width = '100%';
+    button.height = '76px';
+    button.paddingBottom = '12px';
+    button.cornerRadius = 18;
+    button.thickness = 2;
+    button.color = isOn ? 'rgba(56, 189, 248, 0.85)' : 'rgba(255, 255, 255, 0.14)';
+    button.background = isOn ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.055)';
+
+    const led = new Ellipse(`xrLed_${id}`);
+    led.width = '16px';
+    led.height = '16px';
+    led.thickness = 0;
+    led.background = isOn ? '#7dd3fc' : 'rgba(255, 255, 255, 0.22)';
+    led.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    led.left = '24px';
+    button.addControl(led);
+
+    const text = new TextBlock(`xrLabel_${id}`, label);
+    text.color = isOn ? '#eaf6ff' : '#c7d6e6';
+    text.fontSize = 23;
+    text.height = '100%';
+    text.width = '100%';
+    text.paddingLeft = '56px';
+    text.paddingRight = '84px';
+    text.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    text.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+    button.addControl(text);
+
+    const chip = new TextBlock(`xrChip_${id}`, isOn ? 'ON' : 'OFF');
+    chip.color = isOn ? '#7dd3fc' : 'rgba(255, 255, 255, 0.35)';
+    chip.fontSize = 16;
+    chip.fontStyle = 'bold';
+    chip.width = '64px';
+    chip.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
+    chip.paddingRight = '14px';
+    button.addControl(chip);
+
+    button.onPointerUpObservable.add(onPress);
+    button.onPointerEnterObservable.add(() => {
+      button.background = isOn ? 'rgba(56, 189, 248, 0.32)' : 'rgba(255, 255, 255, 0.12)';
+    });
+    button.onPointerOutObservable.add(() => {
+      button.background = isOn ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.055)';
+    });
+    return button;
+  }
+
+  // Single-action button (AR panel): rounded, accent-bordered, own text control so the
+  // border colour and the label colour stay independent (Babylon's own button text uses
+  // the same `color` property as its outline, which forced a grey label onto a cyan
+  // border before).
+  private createXRActionButton(id: string, label: string, onPress: () => void, accent: 'cyan' | 'danger' = 'cyan'): Button {
+    const button = Button.CreateSimpleButton(id, '');
+    button.height = '76px';
+    button.cornerRadius = 16;
+    button.thickness = 2;
+    const border = accent === 'danger' ? 'rgba(255, 110, 112, 0.8)' : 'rgba(56, 189, 248, 0.5)';
+    const base = accent === 'danger' ? 'rgba(255, 77, 79, 0.16)' : 'rgba(255, 255, 255, 0.06)';
+    button.color = border;
+    button.background = base;
+
+    const text = new TextBlock(undefined, label);
+    text.color = '#eaf6ff';
+    text.fontSize = 21;
+    text.textWrapping = true;
+    button.addControl(text);
+
+    button.onPointerUpObservable.add(onPress);
+    button.onPointerEnterObservable.add(() => {
+      button.background = accent === 'danger' ? 'rgba(255, 77, 79, 0.3)' : 'rgba(56, 189, 248, 0.26)';
+    });
+    button.onPointerOutObservable.add(() => { button.background = base; });
+    return button;
+  }
+
   // Builds the in-headset 3D panel once a VR session is active. Attached to the LEFT
   // controller's grip as a "wrist menu" (the standard VR UI placement - always in reach,
   // never blocking the view) once that controller actually attaches; a controller can
@@ -364,26 +513,23 @@ export class XRManager {
     if (!this.xrExperience || !this.scene) return;
     this.disposeVRMenu();
 
-    const plane = MeshBuilder.CreatePlane('vrFeatureMenu', { width: 0.5, height: 0.7 }, this.scene);
+    // Slightly larger than before, at a higher texture resolution: the text has to stay
+    // crisp through a headset's lenses, where a 512px-wide card reads as blurry.
+    const plane = MeshBuilder.CreatePlane('vrFeatureMenu', { width: 0.54, height: 0.75 }, this.scene);
     plane.isPickable = true;
     plane.renderingGroupId = 1; // draw on top of scene geometry it might be floating inside of
     this.positionVRMenu(plane);
 
-    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 512, 700);
-    adt.background = 'rgba(31, 31, 32, 0.92)'; // matches this app's own slate-900 panel chrome
+    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 648, 900);
+    const card = this.createXRPanelCard(adt);
 
     const panel = new StackPanel();
-    panel.width = '100%';
-    panel.paddingTop = '16px';
+    panel.width = '88%';
+    panel.paddingTop = '58px';
     panel.paddingBottom = '16px';
-    adt.addControl(panel);
+    card.addControl(panel);
 
-    const title = new TextBlock('vrMenuTitle', 'Fixtures & Simulations');
-    title.color = 'white';
-    title.fontSize = 28;
-    title.height = '60px';
-    title.textWrapping = true;
-    panel.addControl(title);
+    this.createXRTitle(panel, 'Controls', 'Fixtures & simulations');
 
     this.vrMenuMesh = plane;
     this.vrMenuAdt = adt;
@@ -422,8 +568,10 @@ export class XRManager {
     plane.parent = null;
     const camera = this.xrCamera ?? (this.scene.activeCamera as any);
     if (camera?.position && camera?.getForwardRay) {
+      // Pulled back from 0.6 m: the card is ~0.75 m tall, so at arm's length it filled
+      // most of the view and the user had to lean back to read the whole list.
       const forward = camera.getForwardRay().direction;
-      plane.position = camera.position.add(forward.scale(0.6)).add(new Vector3(0, -0.05, 0));
+      plane.position = camera.position.add(forward.scale(0.95)).add(new Vector3(0, -0.08, 0));
       plane.lookAt(camera.position);
     }
   }
@@ -436,40 +584,31 @@ export class XRManager {
     // comment on why a periodic full rebuild is an acceptable trade for a handful of
     // items, and it keeps toggle() closures always bound to the CURRENT item (a diffed
     // update would need to carefully re-bind stale closures on every state change).
-    const toRemove = this.vrMenuPanel.children.filter((c) => c.name !== 'vrMenuTitle');
+    // Only the dynamic rows are rebuilt; the title/subtitle stay put (they used to be kept
+    // by comparing the control name, which no longer identifies everything static here).
+    const toRemove = this.vrMenuPanel.children.filter(
+      (c) => c.name?.startsWith('vrMenuRow_') || c.name === 'vrMenuEmpty' || c.name === 'vrMenuHint',
+    );
     toRemove.forEach((c) => this.vrMenuPanel!.removeControl(c));
 
     if (items.length === 0) {
-      const empty = new TextBlock('vrMenuEmpty', 'No fixtures or simulations placed yet');
-      empty.color = '#a3a2a2';
-      empty.fontSize = 18;
-      empty.height = '50px';
+      const empty = new TextBlock('vrMenuEmpty', 'Nothing placed yet.\nAdd a fixture or simulation on the desktop, then it appears here.');
+      empty.color = 'rgba(200, 220, 238, 0.55)';
+      empty.fontSize = 19;
+      empty.height = '130px';
       empty.textWrapping = true;
+      empty.paddingTop = '16px';
       this.vrMenuPanel.addControl(empty);
       return;
     }
 
     for (const item of items) {
-      const row = new Rectangle(`vrMenuRow_${item.id}`);
-      row.height = '64px';
-      row.width = '92%';
-      row.thickness = 0;
-      row.paddingBottom = '8px';
-
-      const button = Button.CreateSimpleButton(`vrMenuBtn_${item.id}`, `${item.isOn ? '●' : '○'}  ${item.label}`);
-      button.width = '100%';
-      button.height = '100%';
-      button.color = 'white';
-      button.fontSize = 22;
-      button.cornerRadius = 10;
-      button.background = item.isOn ? '#16a34a' : '#4a4a4b';
-      button.thickness = 0;
       // onPointerUpObservable (not onPointerClickObservable) - fires on the same
       // trigger-release gesture Babylon's default WebXR controller pointer selection
       // feature already generates for any pickable mesh's GUI, no custom controller
       // wiring needed here (see WebXRControllerPointerSelection, enabled by default and
       // never disabled in this file's enterVR() options).
-      button.onPointerUpObservable.add(() => {
+      const button = this.createXRRowButton(`vrMenuRow_${item.id}`, item.label, item.isOn, () => {
         try {
           item.toggle();
         } catch (error) {
@@ -479,10 +618,15 @@ export class XRManager {
         // periodic refresh - toggle() is expected to be synchronous (a setState call).
         this.refreshVRMenu();
       });
-
-      row.addControl(button);
-      this.vrMenuPanel.addControl(row);
+      this.vrMenuPanel.addControl(button);
     }
+
+    const hint = new TextBlock('vrMenuHint', 'Point at a row and pull the trigger');
+    hint.color = 'rgba(190, 216, 240, 0.5)';
+    hint.fontSize = 16;
+    hint.height = '40px';
+    hint.paddingTop = '10px';
+    this.vrMenuPanel.addControl(hint);
   }
 
   private disposeVRMenu(): void {
@@ -1738,7 +1882,13 @@ export class XRManager {
     // says it's supposed to do; a later successful hit-test tap still repositions it onto
     // the real surface exactly as before, unaffected by this.
     try {
-      this.ensurePlacementRoot();
+      const root = this.ensurePlacementRoot();
+      // Framed on every session start, not just the first: a placement left over from an
+      // earlier session stands wherever that room's floor was, and a scale left at
+      // whatever the last pinch was can fill the whole screen with one wall. Starting
+      // with the whole building in view, in front of the user, is the only predictable
+      // thing to do.
+      this.placeInFrontOfCamera(root);
     } catch (error) {
       console.warn('[XRManager] Could not auto-place the model for AR:', error);
     }
@@ -1922,7 +2072,7 @@ export class XRManager {
     const root = this.getOrCreatePlacementRoot();
     if (isNew && this.xrCamera) {
       this.placeInFrontOfCamera(root);
-      this.showAROverlayHint('Placed at real size in front of you - tap the floor to place it exactly, pinch or − to shrink');
+      this.showAROverlayHint('Placed in front of you - tap the floor to place it exactly, pinch or − to resize, 1:1 for true size');
     }
     return root;
   }
@@ -1937,9 +2087,19 @@ export class XRManager {
     const forward = camera.getDirection(Vector3.Forward());
     forward.y = 0;
     if (forward.lengthSquared() < 1e-6) forward.set(0, 0, 1); else forward.normalize();
-    const restSize = this.getPlacedModelRestSize();
-    const halfFootprint = restSize ? (Math.max(restSize.x, restSize.z) / 2) * this.placementScale : 0;
-    const distance = 2 + halfFootprint;
+    // Fit the building to a size that actually fits the phone's view before placing it.
+    // Reported from a real device: at the authored 1:1 size the model stood right in the
+    // camera's face and covered the whole screen - the site behind it was hidden, and the
+    // building itself read as a black wall rather than a model. Fitting first puts the
+    // whole thing in view in front of the user; the overlay's "1:1" button brings true
+    // scale back (resetPlacedModelScale also backs the model off, so true size can be
+    // seen without standing inside a wall).
+    this.fitPlacementToView(root);
+    const bounds = this.placementWorldBounds(true);
+    const halfFootprint = bounds
+      ? Math.max(bounds.max.x - bounds.min.x, bounds.max.z - bounds.min.z) / 2
+      : 0;
+    const distance = XRManager.AR_MIN_STANDOFF_M + halfFootprint;
     const targetX = camera.position.x + forward.x * distance;
     const targetZ = camera.position.z + forward.z * distance;
 
@@ -1960,6 +2120,97 @@ export class XRManager {
     // the model at its as-authored orientation, which is just as likely to show its
     // back to the user as its front.
     this.faceCameraAtPlacement(root);
+  }
+
+  // World-space bounds of everything that actually gets placed (the same mesh set
+  // placement/scale moves), or null before the model is loaded. This is the real extent
+  // being rendered, so framing decisions here match what the user sees.
+  //
+  // withBuildingOnly: drop thin, wide site/terrain planes first. An exported site plan
+  // usually carries a ground apron many times the size of the house, and fitting THAT to
+  // 1.6 m leaves the building a few centimetres across - reported from a device as the
+  // model being hidden/invisible in AR.
+  private placementWorldBounds(withBuildingOnly = false): { min: Vector3; max: Vector3 } | null {
+    const all = this.getPlaceableMeshes().filter((m) => m.getTotalVertices() > 0);
+    if (all.length === 0) return null;
+    let meshes = all;
+    if (withBuildingOnly) {
+      const isSitePlane = (m: AbstractMesh): boolean => {
+        const name = (m.name || '').trim();
+        if (/skybox|hdri/i.test(name)) return true;
+        if (!/^(ground|terrain|site|land|plot|road|roads|footpath|pavement|water|sea|plane)$/i.test(name)) return false;
+        m.computeWorldMatrix(true);
+        const bb = m.getBoundingInfo().boundingBox;
+        const w = bb.maximumWorld.x - bb.minimumWorld.x;
+        const h = bb.maximumWorld.y - bb.minimumWorld.y;
+        const d = bb.maximumWorld.z - bb.minimumWorld.z;
+        return h <= Math.max(w, d) * 0.05;
+      };
+      const building = all.filter((m) => !isSitePlane(m));
+      if (building.length > 0) meshes = building;
+    }
+    let min = meshes[0].getBoundingInfo().boundingBox.minimumWorld.clone();
+    let max = meshes[0].getBoundingInfo().boundingBox.maximumWorld.clone();
+    for (const mesh of meshes) {
+      // Forced, not cached: the caller has usually just changed the placement root's
+      // scale/position, and a stale world matrix (a frame behind) would compute the
+      // standoff distance for the OLD size - placing a freshly fitted model far too far
+      // away, or a true-size one right on top of the camera.
+      mesh.computeWorldMatrix(true);
+      const bb = mesh.getBoundingInfo().boundingBox;
+      min = Vector3.Minimize(min, bb.minimumWorld);
+      max = Vector3.Maximize(max, bb.maximumWorld);
+    }
+    return { min, max };
+  }
+
+  // Scales the placed model down so its largest dimension is AR_AUTO_FIT_SIZE_M - at most
+  // 1:1, never enlarged - i.e. a size that fits a phone screen a couple of metres away.
+  // Measured from the current world bounds divided by the current scale, so it works
+  // whatever scale a previous session left behind, and never flashes the model to full
+  // size for a frame.
+  private fitPlacementToView(root: TransformNode): void {
+    // Building first: a site apron must not decide how big the house becomes.
+    const bounds = this.placementWorldBounds(true) ?? this.placementWorldBounds();
+    if (!bounds) return;
+    const current = this.placementScale || 1;
+    const size = bounds.max.subtract(bounds.min).scale(1 / current);
+    const largest = Math.max(size.x, size.y, size.z);
+    if (!Number.isFinite(largest) || largest <= 0.001) return;
+    let fit = Math.min(1, XRManager.AR_AUTO_FIT_SIZE_M / largest);
+    // Floor the fitted size so an outlier-inflated file can never make the model a speck:
+    // a visible slightly-too-big model is pinchable down, an invisible one is not.
+    fit = Math.max(fit, XRManager.AR_MIN_FITTED_SIZE_M / largest);
+    this.placementScale = Math.min(5, Math.max(XRManager.MIN_PLACEMENT_SCALE, fit));
+    this.applyPlacementScale(root);
+    this.updateScaleReadout();
+  }
+
+  // Keeps the placed model out of the user's face: re-stands it along the direction the
+  // camera is already facing, just far enough that its nearest wall is in front of the
+  // camera rather than around it. With fitWhole, it is backed off far enough for the
+  // model's top to fit the camera's vertical field of view too - what "1:1 size" needs,
+  // since a true-size building is metres tall and cannot be looked at from arm's length.
+  private keepPlacementClearOfCamera(root: TransformNode, fitWhole = false): void {
+    const camera = this.xrCamera;
+    if (!camera) return;
+    const bounds = this.placementWorldBounds(true) ?? this.placementWorldBounds();
+    if (!bounds) return;
+    const halfFootprint = Math.max(bounds.max.x - bounds.min.x, bounds.max.z - bounds.min.z) / 2;
+    const forward = camera.getDirection(Vector3.Forward());
+    forward.y = 0;
+    if (forward.lengthSquared() < 1e-6) forward.set(0, 0, 1); else forward.normalize();
+
+    let distance = XRManager.AR_MIN_STANDOFF_M + halfFootprint;
+    if (fitWhole) {
+      const feetY = camera.position.y - camera.realWorldHeight;
+      const height = Math.max(0.5, bounds.max.y - Math.min(bounds.min.y, feetY));
+      const halfFov = Math.max(0.15, (camera.fov || Math.PI / 3) / 2);
+      distance = Math.max(distance, halfFootprint + height / Math.tan(halfFov));
+    }
+    distance = Math.min(XRManager.AR_MAX_STANDOFF_M, distance);
+    root.position.x = camera.position.x + forward.x * distance;
+    root.position.z = camera.position.z + forward.z * distance;
   }
 
   // True while the next tap will place the model (before the first placement, or after
@@ -2077,18 +2328,20 @@ export class XRManager {
   // actions as the phone overlay - clickable with the controller laser + trigger - and a
   // reminder of the stick/button mapping.
   private createARPanel(): void {
-    const plane = MeshBuilder.CreatePlane('xr_ar_panel', { width: 0.3, height: 0.36 }, this.scene);
+    const plane = MeshBuilder.CreatePlane('xr_ar_panel', { width: 0.36, height: 0.42 }, this.scene);
     plane.isPickable = true;
     plane.renderingGroupId = 1;
     this.positionVRMenu(plane);
 
-    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 600, 720);
-    adt.background = 'rgba(31, 31, 32, 0.92)';
+    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 680, 800);
+    const card = this.createXRPanelCard(adt);
 
     const panel = new StackPanel('xrArPanelStack');
-    panel.width = '100%';
-    panel.paddingTop = '18px';
-    adt.addControl(panel);
+    panel.width = '88%';
+    panel.paddingTop = '58px';
+    card.addControl(panel);
+
+    this.createXRTitle(panel, 'AR placement', 'Point and pull the trigger');
 
     const text = (value: string, size: number, height: number, color = 'white') => {
       const t = new TextBlock(undefined, value);
@@ -2099,30 +2352,21 @@ export class XRManager {
       panel.addControl(t);
       return t;
     };
-    text('AR placement', 34, 52);
-    this.arPanelScaleText = text(`Scale ${Math.round(this.placementScale * 100)}%`, 26, 40, '#ff7072');
+    // Scale readout as a chip: the accent number is what people look for first here.
+    this.arPanelScaleText = text(`Scale ${Math.round(this.placementScale * 100)}%`, 26, 44, '#7dd3fc');
 
-    const row = (items: Array<[string, () => void]>) => {
+    const row = (items: Array<[string, () => void, ('cyan' | 'danger')?]>) => {
       const r = new StackPanel();
       r.isVertical = false;
-      r.height = '92px';
-      r.spacing = 12;
-      items.forEach(([label, action]) => {
-        const b = Button.CreateSimpleButton(`xrAr_${label}`, label);
-        b.width = `${Math.floor(540 / items.length) - 12}px`;
-        b.height = '80px';
-        b.color = 'white';
-        b.fontSize = 26;
-        b.background = '#4a4a4b';
-        b.cornerRadius = 14;
-        b.thickness = 0;
-        b.onPointerClickObservable.add(() => {
+      r.height = '88px';
+      r.spacing = 10;
+      items.forEach(([label, action, accent]) => {
+        const b = this.createXRActionButton(`xrAr_${label}`, label, () => {
           // The same trigger press is also a session 'select' - don't let it place.
           this.suppressSelectUntil = performance.now() + 400;
           action();
-        });
-        b.onPointerEnterObservable.add(() => { b.background = '#ff4d4f'; });
-        b.onPointerOutObservable.add(() => { b.background = '#4a4a4b'; });
+        }, accent);
+        b.width = `${Math.floor(560 / items.length) - 10}px`;
         r.addControl(b);
       });
       panel.addControl(r);
@@ -2130,8 +2374,8 @@ export class XRManager {
     row([['Re-place', () => this.beginARReposition()], ['1:1 size', () => this.resetPlacedModelScale()]]);
     row([['- Smaller', () => this.scalePlacedModel(1 / 1.15)], ['+ Bigger', () => this.scalePlacedModel(1.15)]]);
     row([['Rotate L', () => this.rotatePlacedModel(-Math.PI / 12)], ['Rotate R', () => this.rotatePlacedModel(Math.PI / 12)]]);
-    row([['Mirror', () => this.mirrorPlacedModel()], ['Exit AR', () => { void this.exitXR(); }]]);
-    text('Left stick: move  -  Right stick: rotate / scale\nTrigger: place  -  A: re-place  -  B: 1:1  -  Y: hide panel', 20, 90, '#c4c2c2');
+    row([['Mirror', () => this.mirrorPlacedModel()], ['Exit AR', () => { void this.exitXR(); }, 'danger']]);
+    text('Left stick: move  -  Right stick: rotate / scale\nTrigger: place  -  A: re-place  -  B: 1:1  -  Y: hide panel', 18, 86, 'rgba(190, 216, 240, 0.55)');
 
     this.arPanelMesh = plane;
     this.arPanelAdt = adt;
@@ -2210,15 +2454,21 @@ export class XRManager {
   // Tabletop auto-fit), and 10% left anything bigger than ~6m across still room-sized.
   scalePlacedModel(factor: number): void {
     const root = this.ensurePlacementRoot();
-    this.placementScale = Math.min(5, Math.max(0.01, this.placementScale * factor));
+    this.placementScale = Math.min(5, Math.max(XRManager.MIN_PLACEMENT_SCALE, this.placementScale * factor));
     this.applyPlacementScale(root);
     this.updateScaleReadout();
   }
 
   resetPlacedModelScale(): void {
+    const root = this.ensurePlacementRoot();
     this.placementScale = 1;
-    if (this.placementRoot) this.applyPlacementScale(this.placementRoot);
+    this.applyPlacementScale(root);
+    // A true-size building is metres across: left where the fitted miniature was, its wall
+    // would be in the camera's face again. Back it off to the distance where the whole
+    // model still fits the view, and say so - walking closer is always allowed.
+    this.keepPlacementClearOfCamera(root, true);
     this.updateScaleReadout();
+    this.showAROverlayHint('True 1:1 size - step back to see all of it', 2500);
   }
 
   // Flips the placed model left-right (mirror), same button-driven single-tap action as
@@ -2294,7 +2544,7 @@ export class XRManager {
   // repeated relative nudge.
   setPlacedModelScale(scale: number): void {
     const root = this.ensurePlacementRoot();
-    this.placementScale = Math.min(5, Math.max(0.01, scale));
+    this.placementScale = Math.min(5, Math.max(XRManager.MIN_PLACEMENT_SCALE, scale));
     this.applyPlacementScale(root);
     this.updateScaleReadout();
   }
@@ -2348,12 +2598,22 @@ export class XRManager {
     return !!this.autoRotateObserver;
   }
 
+  // 0.16% is a real, working scale for a centimetre-authored model, and Math.round would
+  // have shown it as a flat "0%" - which reads as "the model has disappeared".
+  private static formatScalePercent(scale: number): string {
+    const percent = scale * 100;
+    if (percent >= 1) return `${Math.round(percent)}%`;
+    if (percent >= 0.1) return `${percent.toFixed(1)}%`;
+    return `<0.1%`;
+  }
+
   private updateScaleReadout(): void {
+    const label = XRManager.formatScalePercent(this.placementScale);
     if (this.arScaleReadoutElement) {
-      this.arScaleReadoutElement.textContent = `${Math.round(this.placementScale * 100)}%`;
+      this.arScaleReadoutElement.textContent = label;
     }
     if (this.arPanelScaleText) {
-      this.arPanelScaleText.text = `Scale ${Math.round(this.placementScale * 100)}%`;
+      this.arPanelScaleText.text = `Scale ${label}`;
     }
   }
 

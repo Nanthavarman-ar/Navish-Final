@@ -238,6 +238,37 @@ const GLASS_NAME_PATTERN = /glass|window|glazing|pane/i;
 const CAMERA_WHEEL_DELTA_NORMAL = 0.02;
 const CAMERA_WHEEL_DELTA_FAST = 0.06;
 
+// One shared "feel" for every orbit camera, applied both at mount and on every
+// Walk/Orbit/Dollhouse switch. Two real complaints drove this:
+//
+//  - "dragging up/down on a phone suddenly throws the view to the back of the building".
+//    Babylon's default beta limits are 0.01..PI-0.01, i.e. the camera is allowed to pass
+//    (almost) over the pole. At the pole alpha is undefined, so the very next pixel of
+//    drag spins the view a half turn - exactly the flip that was reported. Clamping beta
+//    to "above the horizon, never over the top" removes that flip entirely.
+//  - "panning left/right on mobile is painfully slow, and there is no way to walk into
+//    the building". Babylon's default panningSensibility (1000) moves the target by
+//    ~1/1000th of the drag per pixel, which is unusable on a phone; scaling it to the
+//    model's own size makes a two-finger drag actually move the view, and a much smaller
+//    lowerRadiusLimit lets the camera get close enough to step inside instead of bouncing
+//    off a 2-unit minimum and orbiting around the far side.
+const configureOrbitCameraFeel = (camera: ArcRotateCamera, modelSpan: number): void => {
+  camera.allowUpsideDown = false;
+  camera.lowerBetaLimit = 0.12;
+  camera.upperBetaLimit = Math.PI / 2 + 0.5; // a little below eye level, never underneath
+  camera.inertia = 0.66;
+  camera.panningInertia = 0.72;
+  // Smaller = faster panning. Tied to the building's size so a room-sized model and a
+  // whole site both move at a speed that feels the same under the finger.
+  camera.panningSensibility = Math.max(45, Math.min(320, modelSpan * 3.2));
+  camera.pinchDeltaPercentage = 0.0025;
+  camera.useNaturalPinchZoom = true;
+  // Slightly slower orbit than the default 1000 so a short finger drag is a small turn
+  // rather than a swing.
+  camera.angularSensibilityX = 1250;
+  camera.angularSensibilityY = 1250;
+};
+
 function isGlassMesh(mesh: AbstractMesh): boolean {
   return GLASS_NAME_PATTERN.test(`${mesh.name || ''} ${mesh.material?.name || ''}`);
 }
@@ -1808,17 +1839,50 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     if (!scene) return null;
     const exclude = (m: AbstractMesh) =>
       (m.name && (m.name.startsWith('measure_') || m.name.startsWith('preview_') || m.name.startsWith('measurement_'))) || m.infiniteDistance;
-    let minX = Infinity, minY = Infinity, minZ = Infinity;
-    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-    let count = 0;
-    for (const m of scene.meshes) {
-      if (exclude(m) || !m.isVisible) continue;
+    // A site plan exports its ground/road plane as ordinary geometry, often many times
+    // wider than the building. Folding that plane into "the model's bounds" put the centre
+    // out on the empty apron and the camera's target there - reported as "clicking a floor
+    // takes me off to the wrong side of the building": the camera really was centring on
+    // the site, not the house, so the house slid out of frame. Scan the building first and
+    // only include site planes when nothing else exists (a plot-only model).
+    const isSitePlane = (m: AbstractMesh) => {
+      const name = m.name || '';
+      if (/skybox|hdri|defaultBox/i.test(name)) return true;
+      if (!/^(ground|terrain|site|land|plot|road|roads|footpath|pavement|water|sea|plane)$/i.test(name.trim())) return false;
+      m.computeWorldMatrix(true);
       const bb = m.getBoundingInfo().boundingBox;
-      minX = Math.min(minX, bb.minimumWorld.x); minY = Math.min(minY, bb.minimumWorld.y); minZ = Math.min(minZ, bb.minimumWorld.z);
-      maxX = Math.max(maxX, bb.maximumWorld.x); maxY = Math.max(maxY, bb.maximumWorld.y); maxZ = Math.max(maxZ, bb.maximumWorld.z);
-      count++;
-    }
-    if (count === 0) return null;
+      const w = bb.maximumWorld.x - bb.minimumWorld.x;
+      const h = bb.maximumWorld.y - bb.minimumWorld.y;
+      const d = bb.maximumWorld.z - bb.minimumWorld.z;
+      // Only skip it when it really is a thin, wide sheet - a room literally called
+      // "Ground" must still count as part of the building.
+      return h <= Math.max(w, d) * 0.05;
+    };
+    const scan = (skipSite: boolean) => {
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      let count = 0;
+      for (const m of scene.meshes) {
+        // Meshes hidden by the floor cutaway still count. Leaving them out made the
+        // model's centre and height shrink each time a lower floor was entered (fewer
+        // storeys left visible), so every floor click framed a different, smaller box -
+        // reported as "clicking one floor takes the camera off to another side". Bounds
+        // must describe the building, not whatever the cutaway currently shows.
+        if (exclude(m)) continue;
+        if (!m.isVisible && !cutawayRestoreRef.current.has(m)) continue;
+        if (skipSite && isSitePlane(m)) continue;
+        m.computeWorldMatrix(true);
+        const bb = m.getBoundingInfo().boundingBox;
+        minX = Math.min(minX, bb.minimumWorld.x); minY = Math.min(minY, bb.minimumWorld.y); minZ = Math.min(minZ, bb.minimumWorld.z);
+        maxX = Math.max(maxX, bb.maximumWorld.x); maxY = Math.max(maxY, bb.maximumWorld.y); maxZ = Math.max(maxZ, bb.maximumWorld.z);
+        count++;
+      }
+      return { minX, minY, minZ, maxX, maxY, maxZ, count };
+    };
+    let b = scan(true);
+    if (b.count === 0) b = scan(false);
+    if (b.count === 0) return null;
+    const { minX, minY, minZ, maxX, maxY, maxZ } = b;
     return {
       center: new Vector3((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2),
       minY,
@@ -1852,7 +1916,12 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     arcCam.setTarget(target);
     arcCam.radius = Math.max(bounds.size * unit.focus.zoom, 1.5);
     if (typeof unit.focus.alpha === 'number') arcCam.alpha = unit.focus.alpha;
-    if (typeof unit.focus.beta === 'number') arcCam.beta = unit.focus.beta;
+    if (typeof unit.focus.beta === 'number') {
+      // A saved beta from an older inventory can sit outside the camera's allowed range
+      // (see configureOrbitCameraFeel) - clamping keeps the fly-to from being silently
+      // undone by the camera's own limits on the next frame.
+      arcCam.beta = Math.min(Math.max(unit.focus.beta, 0.3), Math.PI / 2 - 0.02);
+    }
     showToast.success(`${unit.code} · ${unit.faces || 'Unit'}`, `Level ${unit.floor}${unit.area > 0 ? ` · ${unit.area.toLocaleString('en-IN')} sq ft` : ''}`);
   }, [getModelBounds]);
 
@@ -1900,7 +1969,11 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     const t = minLevel === maxLevel ? 0.5 : (level - minLevel) / (maxLevel - minLevel);
     const y = bounds.minY + (bounds.maxY - bounds.minY) * (0.18 + 0.64 * t);
     arcCam.setTarget(new Vector3(bounds.center.x, y, bounds.center.z));
-    arcCam.radius = Math.max(bounds.size * 1.15, 2);
+    arcCam.radius = Math.max(bounds.size * 1.05, 2);
+    // Stay on whichever side the user is already looking from (jumping them to another
+    // face on every click was disorienting) but bring the elevation back to a readable one:
+    // "Enter level" should show that storey, not the roof or the underside of the slab.
+    arcCam.beta = Math.min(Math.max(arcCam.beta, 0.5), Math.PI / 2 - 0.02);
     setCurrentLevel(level);
     cutawayYRef.current = y;
     if (cutawayEnabled) applyCutaway(y);
@@ -2301,11 +2374,17 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
       (newCamera as UniversalCamera).ellipsoid = new Vector3(0.5, 1.7, 0.5);
     } else {
       newCamera = new ArcRotateCamera('camera', -Math.PI / 2, Math.PI / 2.5, Math.max(modelSpan * 1.5, 5), modelCenter, scene);
-      (newCamera as ArcRotateCamera).lowerRadiusLimit = 2;
-      (newCamera as ArcRotateCamera).upperRadiusLimit = Math.max(modelSpan * 4, 30);
+      const orbit = newCamera as ArcRotateCamera;
+      // Was 2 world units, which is most of a room - close enough to orbit a model but too
+      // far to ever walk into the building, so pinching in just bounced off the limit and
+      // swung around the outside. A fraction of the model's own size keeps that usable for
+      // both a small room and a whole site.
+      orbit.lowerRadiusLimit = Math.max(modelSpan * 0.015, 0.4);
+      orbit.upperRadiusLimit = Math.max(modelSpan * 4, 30);
       // See the matching comment on the main scene-init camera for why percentage-based
       // zoom (not the fixed-step default) is what this project actually wants.
-      (newCamera as ArcRotateCamera).wheelDeltaPercentage = CAMERA_WHEEL_DELTA_NORMAL;
+      orbit.wheelDeltaPercentage = CAMERA_WHEEL_DELTA_NORMAL;
+      configureOrbitCameraFeel(orbit, modelSpan);
     }
 
     // Babylon's default minZ (near clip plane) is 1 world unit - for an architectural
@@ -2669,6 +2748,10 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
         // effect further down for the "close that gap quickly" case this alone doesn't
         // cover.
         camera.wheelDeltaPercentage = CAMERA_WHEEL_DELTA_NORMAL;
+        // Same beta/panning/pinch feel as every camera switchCamera builds (see
+        // configureOrbitCameraFeel) - this mount-time camera is the one an Orbit session
+        // keeps if no model ever triggers a switch, so it cannot be left on the defaults.
+        configureOrbitCameraFeel(camera, 20);
         cameraRef.current = camera;
 
         // Temporal Anti-Aliasing (Babylon 9.x) - Babylon requires this to be the FIRST

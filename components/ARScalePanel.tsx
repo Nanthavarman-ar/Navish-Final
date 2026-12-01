@@ -82,7 +82,16 @@ const ARScalePanel: React.FC<ARScalePanelProps> = ({ scene, onClose, xrManagerRe
     });
   }, [getScalableMeshes, liveARActive, xrManagerRef]);
 
-  const handleReset = () => applyScale(1);
+  // In a live AR session go through XRManager's own reset: it also backs a true-size model
+  // away from the camera (a real building cannot be looked at from arm's length).
+  const handleReset = () => {
+    if (liveARActive && xrManagerRef?.current) {
+      xrManagerRef.current.resetPlacedModelScale();
+      setScale(1);
+      return;
+    }
+    applyScale(1);
+  };
 
   // A real house model is typically several metres across - a flat 10% (the old
   // "Tabletop" behavior) only actually fits on a table for something already small
@@ -90,12 +99,15 @@ const ARScalePanel: React.FC<ARScalePanelProps> = ({ scene, onClose, xrManagerRe
   // measures the model's real footprint and computes whatever scale actually gets it
   // down to TABLETOP_TARGET_METERS, the same "Dollhouse Mode" idea for any model size.
   const TABLETOP_TARGET_METERS = 0.5;
+  // Models exported in centimetres are a hundred times larger than they read, so a 1%
+  // floor (the previous clamp) could not get one onto a table at all.
+  const MIN_SCALE = 0.0005;
 
   const applyTabletopFit = useCallback(() => {
     if (liveARActive && xrManagerRef?.current) {
       const restSize = xrManagerRef.current.getPlacedModelRestSize();
       const footprint = restSize ? Math.max(restSize.x, restSize.z) : 0;
-      applyScale(footprint > 0 ? Math.max(0.01, Math.min(1, TABLETOP_TARGET_METERS / footprint)) : 0.1);
+      applyScale(footprint > 0 ? Math.max(MIN_SCALE, Math.min(1, TABLETOP_TARGET_METERS / footprint)) : 0.1);
       return;
     }
     const meshes = getScalableMeshes().filter((m) => m.getTotalVertices() > 0);
@@ -112,7 +124,7 @@ const ARScalePanel: React.FC<ARScalePanelProps> = ({ scene, onClose, xrManagerRe
     });
     const worldSize = max.subtract(min);
     const restFootprint = Math.max(worldSize.x, worldSize.z) / (scale || 1);
-    applyScale(restFootprint > 0 ? Math.max(0.01, Math.min(1, TABLETOP_TARGET_METERS / restFootprint)) : 0.1);
+    applyScale(restFootprint > 0 ? Math.max(MIN_SCALE, Math.min(1, TABLETOP_TARGET_METERS / restFootprint)) : 0.1);
   }, [liveARActive, xrManagerRef, getScalableMeshes, scale, applyScale]);
 
   return (
@@ -142,13 +154,13 @@ const ARScalePanel: React.FC<ARScalePanelProps> = ({ scene, onClose, xrManagerRe
 
         <div>
           <label className="text-xs text-gray-400 block mb-1">
-            Scale: <span className="font-technical text-cyan-300">{(scale * 100).toFixed(0)}%</span>
+            Scale: <span className="font-technical text-cyan-300">{scale * 100 >= 1 ? `${(scale * 100).toFixed(0)}%` : '<1%'}</span>
           </label>
           <input
             type="range"
-            min={0.01}
+            min={MIN_SCALE}
             max={2}
-            step={0.01}
+            step={0.001}
             value={scale}
             onChange={(e) => applyScale(Number(e.target.value))}
             className="w-full"

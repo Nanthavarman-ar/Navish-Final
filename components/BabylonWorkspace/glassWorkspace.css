@@ -737,3 +737,262 @@
     width: auto !important;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Life details (Interactive Fixtures)
+   ---------------------------------------------------------------------------
+   The panel and the markers it drops on the building are the same control seen
+   from two sides, so they share one look: a dark glass surface, the fixture's
+   own colour as a thin accent, and a filled state that reads as "on" from
+   across the room. Previously this panel was the only opaque gray-900 slab in
+   the workspace while everything else was glass, and its markers were bare
+   coloured spheres on the facade.
+--------------------------------------------------------------------------- */
+
+.nz-ws .nz-fixture-panel {
+  width: min(340px, calc(100vw - 24px));
+}
+
+.nz-ws .nz-fixture-group {
+  padding: 0 2px 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.nz-ws .nz-fixture-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 64px;
+  padding: 9px 6px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.035);
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+.nz-ws .nz-fixture-tile:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.2);
+  transform: translateY(-1px);
+}
+.nz-ws .nz-fixture-tile:active { transform: translateY(0); }
+
+.nz-ws .nz-fixture-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+}
+.nz-ws .nz-fixture-tile .nz-fixture-icon {
+  width: 32px;
+  height: 32px;
+}
+
+.nz-ws .nz-fixture-tile-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.15;
+  text-align: center;
+  color: rgba(232, 238, 247, 0.82);
+}
+
+.nz-ws .nz-fixture-armed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #bfe9ff;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.nz-ws .nz-fixture-armed-cancel {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(232, 238, 247, 0.8);
+}
+.nz-ws .nz-fixture-armed-cancel:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
+
+.nz-ws .nz-fixture-row {
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.nz-ws .nz-fixture-row:hover {
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.nz-ws .nz-fixture-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 5px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #eef4fb;
+  outline: none;
+}
+.nz-ws .nz-fixture-name:hover { border-color: rgba(255, 255, 255, 0.1); }
+.nz-ws .nz-fixture-name:focus {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(255, 255, 255, 0.06);
+}
+.nz-ws .nz-fixture-name::placeholder { color: rgba(232, 238, 247, 0.45); font-weight: 500; }
+
+.nz-ws .nz-fixture-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(232, 238, 247, 0.7);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.nz-ws .nz-fixture-toggle:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
+.nz-ws .nz-fixture-toggle-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+}
+.nz-ws .nz-fixture-toggle.is-on {
+  color: #dff4ff;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.22);
+}
+.nz-ws .nz-fixture-toggle.is-on .nz-fixture-toggle-dot {
+  background: #7dd3fc;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.22);
+}
+
+.nz-ws .nz-fixture-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  color: rgba(232, 238, 247, 0.62);
+}
+.nz-ws .nz-fixture-link:hover { color: #7dd3fc; background: rgba(56, 189, 248, 0.1); }
+.nz-ws .nz-fixture-link.is-on { color: #7dd3fc; font-weight: 600; }
+
+.nz-ws .nz-fixture-empty {
+  padding: 22px 14px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: rgba(232, 238, 247, 0.45);
+}
+
+/* ---------------------------------------------------------------------------
+   No backdrop-filter (black-panel fix)
+   ---------------------------------------------------------------------------
+   Reported from a real machine: the FIRST time any tool is opened, its card
+   paints as a plain black rectangle with no text at all - the measuring tape,
+   the units panel, the floor picker, most feature panels - and only looks right
+   after a couple of reloads.
+
+   That is Chromium failing to composite a freshly created backdrop-filter
+   layer over the live WebGL canvas. The blur has to sample everything painted
+   underneath it, including the 3D view; until that backdrop exists the whole
+   layer - background AND children - is drawn black. It is also the most
+   expensive thing on the page while a heavy model is rendering.
+
+   The blur contributed almost nothing here anyway: these surfaces were already
+   78-95% opaque. The filters are dropped and the same translucency is baked
+   into the background gradient instead, so the panels look the same but are
+   guaranteed legible on the very first paint, on any GPU.
+--------------------------------------------------------------------------- */
+
+.nz-ws .nz-glass,
+.nz-ws .nz-topbar,
+.nz-ws .nz-drawer,
+.nz-ws .nz-sheet,
+.nz-ws .nz-pill,
+.nz-ws .nz-units-panel,
+.nz-ws .nz-floor-card,
+.nz-ws .nz-toolcard,
+.nz-ws .nz-dock,
+.nz-ws .nz-xr-btn,
+.nz-ws .nz-units-toggle,
+.nz-ws .nz-floor-toggle,
+.nz-ws .nz-edge-tab,
+.nz-ws [class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Bake the blur's job into the surface itself, so the canvas behind can never
+   show through enough to hurt text contrast (and never paints the card black). */
+.nz-ws .nz-toolcard {
+  background: linear-gradient(180deg, rgba(19, 27, 41, 0.97) 0%, rgba(12, 18, 28, 0.985) 100%);
+}
+.nz-ws .nz-units-panel,
+.nz-ws .nz-floor-card {
+  background: linear-gradient(180deg, rgba(21, 29, 45, 0.975) 0%, rgba(12, 18, 28, 0.99) 100%);
+}
+.nz-ws .nz-drawer {
+  background: linear-gradient(180deg, rgba(20, 28, 43, 0.97) 0%, rgba(11, 17, 28, 0.985) 100%);
+}
+.nz-ws .nz-sheet {
+  background: linear-gradient(180deg, rgba(18, 26, 40, 0.97) 0%, rgba(11, 16, 26, 0.985) 100%);
+}
+.nz-ws .nz-topbar {
+  background: linear-gradient(180deg, rgba(13, 20, 33, 0.96) 0%, rgba(13, 20, 33, 0.9) 100%);
+}
+.nz-ws .nz-dock,
+.nz-ws .nz-pill,
+.nz-ws .nz-xr-btn,
+.nz-ws .nz-units-toggle,
+.nz-ws .nz-floor-toggle,
+.nz-ws .nz-edge-tab,
+.nz-ws .nz-glass {
+  background-color: rgba(13, 20, 32, 0.94);
+}
+.nz-ws .nz-xr-btn:hover,
+.nz-ws .nz-btn-glass:hover {
+  background-color: rgba(23, 40, 60, 0.96);
+}
+
+/* Give the panel its own compositing layer up front. A tool card that has to
+   create a layer the same frame it appears is exactly when the black flash
+   happens; an already-promoted layer just paints. */
+.nz-ws .nz-toolcard,
+.nz-ws .nz-units-panel,
+.nz-ws .nz-floor-card,
+.nz-ws .nz-drawer {
+  transform: translateZ(0);
+  isolation: isolate;
+}

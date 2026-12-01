@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Scene, Mesh, AbstractMesh, TransformNode, MeshBuilder, StandardMaterial, Material, VideoTexture, DynamicTexture, Texture, ParticleSystem, Color3, Color4, Vector3, Quaternion, Scalar, VertexBuffer, PointerEventTypes, PointLight, ArcRotateCamera, Space } from '@babylonjs/core';
 import { X, Fan, Lightbulb, Tv, Trash2, Upload, DoorOpen, Flame, Droplets, FlipHorizontal, Wind, Blinds, Trees, CloudRain, User, PawPrint, ArrowUpDown, Warehouse } from 'lucide-react';
-import { Button } from './ui/button';
 import { showToast } from './utils/toast';
 import { usePanelStack } from '../hooks/usePanelStack';
 import { loadSceneEdits, savePartialFeatureState, SavedFixture } from './utils/sceneEditsPersistence';
@@ -69,6 +68,13 @@ const FIXTURE_CATEGORIES: { label: string; ids: FixtureType[] }[] = [
   { label: 'Ambience', ids: ['fire', 'water', 'curtain', 'wind', 'rain'] },
   { label: 'People & Pets', ids: ['person', 'pet'] },
 ];
+
+// One place for the "fixture colour" string so the panel tiles, the list rows and the
+// marker badges drawn in the 3D scene can never drift apart.
+const rgbOf = (color: Color3): string =>
+  `rgb(${Math.round(color.r * 255)}, ${Math.round(color.g * 255)}, ${Math.round(color.b * 255)})`;
+const rgbaOf = (color: Color3, alpha: number): string =>
+  `rgba(${Math.round(color.r * 255)}, ${Math.round(color.g * 255)}, ${Math.round(color.b * 255)}, ${alpha})`;
 
 // A door/cabinet has no reliable way to detect its true hinge edge or which way it should
 // swing from geometry alone - this is a reasonable-looking default that the admin corrects
@@ -413,6 +419,7 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
   const [fixtures, setFixtures] = useState<SavedFixture[]>([]);
   const [placingType, setPlacingType] = useState<FixtureType | null>(null);
   const markerMeshesRef = useRef<Map<string, Mesh>>(new Map());
+  const markerTexturesRef = useRef<Map<string, DynamicTexture>>(new Map());
   const lightsRef = useRef<Map<string, PointLight>>(new Map());
   const resolvedMeshCacheRef = useRef<Map<string, ReturnType<typeof resolveMeshRef>>>(new Map());
   const videoTexturesRef = useRef<Map<string, { texture: VideoTexture; url: string }>>(new Map());
@@ -1135,20 +1142,59 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
       let marker = markerMeshesRef.current.get(fixture.id);
       const typeInfo = FIXTURE_TYPES.find((t) => t.id === fixture.type)!;
       if (!marker) {
-        marker = MeshBuilder.CreateSphere(`fixture_marker_${fixture.id}`, { diameter: 0.16 }, scene);
+        // A flat, always-facing-You badge instead of a bare coloured sphere: a sphere on a
+        // facade reads as a stray blob rather than something you can press, and from the
+        // side it is a dot. This is the same control as the panel tile, so it shares that
+        // look - dark glass disc, the fixture's colour as the ring, filled and lit when
+        // it's on.
+        marker = MeshBuilder.CreatePlane(`fixture_marker_${fixture.id}`, { size: 0.4 }, scene);
         marker.position = new Vector3(fixture.position.x, fixture.position.y, fixture.position.z);
+        marker.billboardMode = Mesh.BILLBOARDMODE_ALL;
         marker.renderingGroupId = 1;
+        marker.isPickable = true;
         markerMeshesRef.current.set(fixture.id, marker);
       }
+      const previous = markerTexturesRef.current.get(fixture.id);
+      previous?.dispose();
+
+      const size = 128;
+      const texture = new DynamicTexture(`fixture_marker_tex_${fixture.id}`, { width: size, height: size }, scene, true);
+      texture.hasAlpha = true;
+      const ctx = texture.getContext() as CanvasRenderingContext2D;
+      ctx.clearRect(0, 0, size, size);
+      ctx.beginPath();
+      ctx.arc(64, 64, 52, 0, Math.PI * 2);
+      ctx.fillStyle = fixture.isOn ? rgbaOf(typeInfo.color, 0.92) : 'rgba(9, 14, 24, 0.88)';
+      ctx.fill();
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = rgbaOf(typeInfo.color, fixture.isOn ? 1 : 0.8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(64, 64, 15, 0, Math.PI * 2);
+      ctx.fillStyle = fixture.isOn ? '#ffffff' : rgbaOf(typeInfo.color, 0.55);
+      ctx.fill();
+      texture.update();
+      markerTexturesRef.current.set(fixture.id, texture);
+
       const mat = (marker.material as StandardMaterial) ?? new StandardMaterial(`fixture_marker_mat_${fixture.id}`, scene);
-      mat.diffuseColor = typeInfo.color;
-      mat.emissiveColor = fixture.isOn ? typeInfo.color.scale(0.8) : typeInfo.color.scale(0.25);
+      mat.diffuseTexture = texture;
+      mat.emissiveTexture = texture;
+      mat.diffuseColor = Color3.White();
+      mat.emissiveColor = Color3.White();
+      mat.useAlphaFromDiffuseTexture = true;
+      mat.disableLighting = true;
+      mat.backFaceCulling = false;
+      // Same tiny camera-ward depth bias the swatch markers use, so a badge sitting on a
+      // wall does not z-fight with it.
+      mat.zOffset = -2;
       marker.material = mat;
     });
   }, [fixtures, scene]);
 
   useEffect(() => {
     return () => {
+      markerTexturesRef.current.forEach((texture) => texture.dispose());
+      markerTexturesRef.current.clear();
       markerMeshesRef.current.forEach((mesh) => mesh.dispose(false, true));
       markerMeshesRef.current.clear();
       lightsRef.current.forEach((light) => light.dispose());
@@ -1387,38 +1433,57 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
   };
 
   return (
-    <div ref={panelRef} style={panelStyle} className={`fixed right-4 z-40 w-80 max-w-[90vw] bg-gray-900/95 border border-cyan-500/20 rounded-lg shadow-2xl text-white flex-col max-h-[70vh] ${visible ? 'flex' : 'hidden'}`}>
-      <div className="flex items-center justify-between p-4 border-b border-gray-700 shrink-0">
-        <div className="flex items-center gap-2">
-          <Lightbulb className="w-4 h-4 text-cyan-400" />
-          <h3 className="font-display font-semibold">Interactive Fixtures</h3>
-        </div>
-        <button onClick={onClose} className="text-gray-400 hover:text-white transition-colors" aria-label="Close interactive fixtures">
+    <div ref={panelRef} style={panelStyle} className={`nz-toolcard nz-fixture-panel fixed right-4 z-40 flex-col max-h-[76vh] pointer-events-auto ${visible ? 'flex' : 'hidden'}`}>
+      <div className="nz-toolcard-head shrink-0">
+        <span className="nz-toolcard-title">
+          <span className="nz-toolcard-dot" /> Interactive fixtures
+          <span className="nz-toolcard-hint">click to place</span>
+        </span>
+        <button
+          onClick={onClose}
+          className="rounded-full p-1.5 text-white/55 hover:text-white hover:bg-white/10 transition-colors"
+          aria-label="Close life details"
+        >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="p-3 border-b border-gray-700 shrink-0 space-y-2">
+      <div className="shrink-0 px-3 pt-3 pb-2">
         {placingType ? (
-          <div className="text-xs text-cyan-300 text-center py-1.5 bg-cyan-500/10 border border-cyan-500/30 rounded">
-            {FIXTURE_TYPES.find((t) => t.id === placingType)?.instruction}...
-            <button onClick={() => setPlacingType(null)} className="block mx-auto mt-1 text-slate-400 hover:text-white underline">Cancel</button>
+          <div className="nz-fixture-armed">
+            <span>{FIXTURE_TYPES.find((t) => t.id === placingType)?.instruction}...</span>
+            <button onClick={() => setPlacingType(null)} className="nz-fixture-armed-cancel">Cancel</button>
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {FIXTURE_CATEGORIES.map((category) => (
               <div key={category.label}>
-                <div className="px-0.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <div className="nz-fixture-group">
                   {category.label}
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {category.ids.map((id) => {
                     const t = FIXTURE_TYPES.find((type) => type.id === id)!;
                     return (
-                      <Button key={t.id} size="sm" variant="outline" className="text-xs flex-col h-auto py-2" onClick={() => setPlacingType(t.id)}>
-                        <t.icon className="w-4 h-4 mb-1" style={{ color: `rgb(${t.color.r * 255}, ${t.color.g * 255}, ${t.color.b * 255})` }} />
-                        {t.label}
-                      </Button>
+                      <button
+                        key={t.id}
+                        type="button"
+                        className="nz-fixture-tile"
+                        onClick={() => setPlacingType(t.id)}
+                        title={t.instruction}
+                      >
+                        <span
+                          className="nz-fixture-icon"
+                          style={{
+                            background: rgbaOf(t.color, 0.14),
+                            borderColor: rgbaOf(t.color, 0.3),
+                            color: rgbOf(t.color),
+                          }}
+                        >
+                          <t.icon className="w-4 h-4" />
+                        </span>
+                        <span className="nz-fixture-tile-name">{t.label}</span>
+                      </button>
                     );
                   })}
                 </div>
@@ -1428,10 +1493,10 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-2">
         {fixtures.length === 0 && (
-          <div className="text-center text-gray-500 text-sm py-6">
-            No fixtures yet. Pick a type above and click the right spot on the model.
+          <div className="nz-fixture-empty">
+            Nothing placed yet. Pick a type above, then click the right spot on the building.
           </div>
         )}
         {/* Sorted by type (Door, Candle, etc.) with a section header whenever the type
@@ -1455,34 +1520,44 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
           return (
             <React.Fragment key={fixture.id}>
             {showHeader && (
-              <div className="flex items-center gap-1.5 px-0.5 pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                <typeInfo.icon className="w-3.5 h-3.5 shrink-0" style={{ color: `rgb(${typeInfo.color.r * 255}, ${typeInfo.color.g * 255}, ${typeInfo.color.b * 255})` }} />
+              <div className="nz-fixture-group flex items-center gap-1.5 pt-1">
+                <typeInfo.icon className="w-3.5 h-3.5 shrink-0" style={{ color: rgbOf(typeInfo.color) }} />
                 {typeInfo.label}
-                <span className="text-slate-600">({sorted.filter((f) => f.type === fixture.type).length})</span>
+                <span className="text-white/30">({sorted.filter((f) => f.type === fixture.type).length})</span>
               </div>
             )}
-            <div className="p-2.5 bg-slate-800/50 border border-slate-700/80 rounded-lg group space-y-1.5">
+            <div className="nz-fixture-row group space-y-1.5">
               <div className="flex items-center gap-2">
-                <typeInfo.icon className="w-4 h-4 shrink-0" style={{ color: `rgb(${typeInfo.color.r * 255}, ${typeInfo.color.g * 255}, ${typeInfo.color.b * 255})` }} />
+                <span
+                  className="nz-fixture-icon shrink-0"
+                  style={{
+                    background: rgbaOf(typeInfo.color, 0.14),
+                    borderColor: rgbaOf(typeInfo.color, 0.3),
+                    color: rgbOf(typeInfo.color),
+                  }}
+                >
+                  <typeInfo.icon className="w-3.5 h-3.5" />
+                </span>
                 <input
                   type="text"
                   defaultValue={fixture.name ?? ''}
                   placeholder={fixture.label}
                   onBlur={(e) => renameFixture(fixture.id, e.target.value)}
                   title="Give this fixture its own name to tell it apart from others of the same type"
-                  className="flex-1 min-w-0 bg-transparent text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:bg-slate-700/60 rounded px-1 -mx-1 truncate"
+                  className="nz-fixture-name truncate"
                 />
-                <Button
-                  size="sm"
-                  variant={fixture.isOn ? 'default' : 'outline'}
-                  className="h-7 px-2 text-xs"
+                <button
+                  type="button"
+                  className={`nz-fixture-toggle ${fixture.isOn ? 'is-on' : ''}`}
                   onClick={() => toggleFixture(fixture.id)}
+                  aria-pressed={fixture.isOn}
                 >
+                  <span className="nz-fixture-toggle-dot" />
                   {fixture.isOn ? 'On' : 'Off'}
-                </Button>
+                </button>
                 <button
                   onClick={() => deleteFixture(fixture.id)}
-                  className="text-gray-500 hover:text-red-400 transition-colors opacity-0 group-hover:opacity-100 shrink-0"
+                  className="shrink-0 rounded-md p-1 text-white/35 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-white/10 hover:text-red-300"
                   aria-label="Delete fixture"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -1492,7 +1567,7 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
                 isUploading ? (
                   <div className="text-[11px] text-cyan-300">Uploading video... {videoUploadProgress}%</div>
                 ) : (
-                  <label className="flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-cyan-300 cursor-pointer w-fit">
+                  <label className="nz-fixture-link w-fit cursor-pointer">
                     <Upload className="w-3 h-3" />
                     {fixture.videoUrl ? 'Replace video' : 'Upload video (plays while On)'}
                     <input
@@ -1510,16 +1585,16 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
               )}
               {fixture.type === 'door' && (
                 <div className="flex items-center gap-3">
-                  <button onClick={() => flipDoorHinge(fixture.id)} className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-300">
+                  <button onClick={() => flipDoorHinge(fixture.id)} className="nz-fixture-link">
                     <FlipHorizontal className="w-3 h-3" /> Flip hinge
                   </button>
-                  <button onClick={() => reverseDoorSwing(fixture.id)} className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-300">
+                  <button onClick={() => reverseDoorSwing(fixture.id)} className="nz-fixture-link">
                     <FlipHorizontal className="w-3 h-3 rotate-90" /> Reverse swing
                   </button>
                 </div>
               )}
               {fixture.type === 'elevator' && (
-                <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <label className="flex items-center gap-1.5 text-[11px] text-white/50">
                   Travel height (m):
                   <input
                     type="number"
@@ -1527,7 +1602,7 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
                     step={0.1}
                     defaultValue={fixture.travelHeight ?? DEFAULT_ELEVATOR_TRAVEL}
                     onBlur={(e) => updateElevatorTravel(fixture.id, parseFloat(e.target.value))}
-                    className="w-16 bg-slate-700 border border-slate-600 rounded px-1.5 py-0.5 text-slate-100"
+                    className="nz-input w-16"
                   />
                 </label>
               )}
@@ -1537,12 +1612,12 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
                     <button
                       key={v}
                       onClick={() => setPersonVariant(fixture.id, v)}
-                      className={(fixture.personVariant ?? 'standing') === v ? 'text-cyan-300 font-medium' : 'text-slate-400 hover:text-cyan-300'}
+                      className={`nz-fixture-link ${(fixture.personVariant ?? 'standing') === v ? 'is-on' : ''}`}
                     >
                       {v === 'standing' ? 'Standing' : 'Sitting'}
                     </button>
                   ))}
-                  <span className="text-slate-500">- On = talking</span>
+                  <span className="text-white/30">- On = talking</span>
                 </div>
               )}
               {fixture.type === 'pet' && (
@@ -1551,7 +1626,7 @@ const InteractiveFixtures: React.FC<InteractiveFixturesProps> = ({ scene, roomId
                     <button
                       key={v}
                       onClick={() => setPetVariant(fixture.id, v)}
-                      className={(fixture.petVariant ?? 'dog') === v ? 'text-cyan-300 font-medium capitalize' : 'text-slate-400 hover:text-cyan-300 capitalize'}
+                      className={`nz-fixture-link capitalize ${(fixture.petVariant ?? 'dog') === v ? 'is-on' : ''}`}
                     >
                       {v}
                     </button>

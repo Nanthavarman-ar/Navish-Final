@@ -115,9 +115,17 @@ function writeCache(config: UnitsConfig, modelId?: string | null): void {
   }
 }
 
-/** Cached copy for this model, or the built-in sample when this device has never seen it. */
+/**
+ * Cached copy for this model.
+ *
+ * A model we have never published anything for starts EMPTY, not with the sample
+ * inventory: the sample is demo data for trying the editor out, and showing it as if it
+ * were the project's real floors is exactly what made two different client models look
+ * identical ("ellarukum onne thaa kaatuthu"). The sample is still available on demand from
+ * the admin editor's "Load sample" button.
+ */
 export function loadUnitsConfig(modelId?: string | null): UnitsConfig {
-  return readCache(modelId) ?? defaultUnitsConfig();
+  return readCache(modelId) ?? (modelId ? emptyUnitsConfig() : defaultUnitsConfig());
 }
 
 export function saveUnitsConfig(config: UnitsConfig, modelId?: string | null): void {
@@ -170,7 +178,10 @@ export function useUnitsConfig(
           setScope(result.scope);
           setStatus('cloud');
         } else {
-          // Nothing published yet (for this model or shared): keep the local copy.
+          // Nothing published for THIS model: start from an empty inventory rather than
+          // whatever another model (or the old device cache) happened to show.
+          const local = loadUnitsConfig(modelId);
+          setConfigState(local.floors.length || local.units.length ? local : emptyUnitsConfig());
           setStatus('local');
         }
       })

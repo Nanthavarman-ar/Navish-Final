@@ -26,6 +26,10 @@ interface PanoramaPanelProps {
  */
 export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose }: PanoramaPanelProps) {
   const { ref: panelRef, style: panelStyle } = usePanelStack('top-right');
+  // 'default-model' is the workspace placeholder for "no model is open yet" - captures
+  // saved under it would belong to no client link at all, which read as "the 360 tour is
+  // only UI, nothing I capture ever shows up".
+  const hasModel = !!modelId && modelId !== 'default-model';
   const [views, setViews] = useState<PanoramaViewMeta[]>([]);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -35,7 +39,7 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
   const localViews = React.useRef(new Map<string, PanoramaView>());
 
   useEffect(() => {
-    if (!modelId) return;
+    if (!hasModel) return;
     const controller = new AbortController();
     listPanoramas(modelId, controller.signal)
       .then((list) => setViews(list))
@@ -43,18 +47,25 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
         if (!controller.signal.aborted) setViews([]);
       });
     return () => controller.abort();
-  }, [modelId]);
+  }, [modelId, hasModel]);
 
   const capture = useCallback(async () => {
-    if (!engine || !scene) {
+    // engineRef can still be null on the first frames even though the scene is live, so
+    // fall back to the scene's own engine instead of refusing to capture.
+    const renderEngine = engine ?? (scene?.getEngine() as Engine | undefined) ?? null;
+    if (!renderEngine || !scene) {
       showToast.error('No scene ready', 'Load a model first, then stand where the client should stand.');
+      return;
+    }
+    if (isAdmin && !hasModel) {
+      showToast.error('Open the model first', 'Choose the project you are capturing, so the views are saved to its client link.');
       return;
     }
     setBusy(true);
     try {
-      const view = await capturePanorama(engine, scene, name || `View ${views.length + 1}`);
+      const view = await capturePanorama(renderEngine, scene, name || `View ${views.length + 1}`);
       localViews.current.set(view.id, view);
-      if (isAdmin && modelId) {
+      if (isAdmin && hasModel) {
         await publishPanorama(modelId, view);
         setViews((prev) => [
           ...prev,
@@ -72,7 +83,7 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
     } finally {
       setBusy(false);
     }
-  }, [engine, scene, name, views.length, isAdmin, modelId]);
+  }, [engine, scene, name, views.length, isAdmin, hasModel, modelId]);
 
   const openView = useCallback(
     async (id: string) => {
@@ -81,7 +92,7 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
         setActive(local);
         return;
       }
-      if (!modelId) return;
+      if (!hasModel) return;
       setLoadingId(id);
       try {
         const view = await fetchPanorama(modelId, id);
@@ -98,7 +109,7 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
         setLoadingId(null);
       }
     },
-    [modelId],
+    [modelId, hasModel],
   );
 
   const removeView = useCallback(
@@ -157,7 +168,7 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
               />
               <Button
                 className="w-full bg-linear-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400"
-                disabled={busy}
+                disabled={busy || !hasModel}
                 onClick={() => void capture()}
               >
                 {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Camera className="mr-2 h-4 w-4" />}
@@ -175,9 +186,11 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
             </p>
             {views.length === 0 && (
               <p className="rounded-md border border-slate-700 bg-slate-800/50 px-3 py-3 text-xs text-slate-400">
-                {isAdmin
-                  ? 'No 360 views published for this model yet.'
-                  : 'The 360° tour for this project is not ready yet - please check back, or ask us for a walkthrough.'}
+                {!isAdmin
+                  ? 'The 360° tour for this project is not ready yet - please check back, or ask us for a walkthrough.'
+                  : hasModel
+                    ? 'No 360 views published for this model yet.'
+                    : 'Open the model you want to capture first - each project keeps its own tour.'}
               </p>
             )}
             {views.map((view) => (

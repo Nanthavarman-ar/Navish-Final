@@ -2574,9 +2574,12 @@ function sanitiseUnitsPayload(raw: any): any | null {
   };
 }
 
-// Where one model's inventory lives. Per model: 'units:<modelId>'. Before inventories
-// were per model everything sat in one global 'units_config' key - that key is still read
-// as the fallback, so a model with no inventory of its own shows what it showed before.
+// Where one model's inventory lives. Per model: 'units:<modelId>'. The old global
+// 'units_config' key is no longer used as a cross-model fallback: every client link was
+// being shown whatever had last been published for any model ("ellarukum onne thaa
+// kaatuthu" - floors that belonged to a different building). A model now shows only its
+// own published floors and units, and the shared key is read only when a caller asks
+// without naming a model at all (older integrations, not the workspace).
 const unitsKeyFor = (modelId?: string | null) => (modelId ? 'units:' + modelId : 'units_config');
 const isValidModelId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
@@ -2587,9 +2590,11 @@ app.get('/make-server-cf230d31/public/units', async (c) => {
     const modelId = c.req.query('model');
     if (isValidModelId(modelId)) {
       const scoped = await kv.get(unitsKeyFor(modelId));
-      if (scoped) {
-        return c.json({ config: scoped, scope: 'model' });
-      }
+      // Same answer whether this model has never been published or was published empty -
+      // never another model's inventory.
+      return scoped
+        ? c.json({ config: scoped, scope: 'model' })
+        : c.json({ config: null, scope: 'none' });
     }
     const shared = await kv.get('units_config');
     return c.json({ config: shared || null, scope: shared ? 'shared' : 'none' });
@@ -2609,6 +2614,12 @@ app.put('/make-server-cf230d31/api/admin/units', async (c) => {
   try {
     const body = await c.req.json();
     const modelId = isValidModelId(body?.modelId) ? body.modelId : '';
+    // Publishing without a model is what silently wrote one list that every client link
+    // then showed. 'default-model' is the workspace's own placeholder for "nothing is
+    // loaded yet", not a real model, so it is refused too.
+    if (!modelId || modelId === 'default-model') {
+      return c.json({ error: 'Open the model you want these floors for, then publish again' }, 400);
+    }
     const config = sanitiseUnitsPayload(body?.config ?? body);
     if (!config) {
       return c.json({ error: 'Invalid units configuration' }, 400);
