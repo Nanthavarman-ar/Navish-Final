@@ -275,6 +275,9 @@ export function UploadPage() {
             fileSize: fileToUpload.size,
             format: fileToUpload === uploadFile.file ? uploadFile.originalFormat : '.glb',
             thumbnailR2Key,
+            // Recorded on the model so deletes can remove the thumbnail precisely and the
+            // admin Storage tab can count it (it used to be invisible to both).
+            thumbnailSize: uploadFile.thumbnailFile?.size,
             title: modelTitle,
             description: modelDescription,
             tags: modelTags,

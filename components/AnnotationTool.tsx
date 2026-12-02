@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Scene, Mesh, MeshBuilder, StandardMaterial, DynamicTexture, Color3, Vector3, PointerEventTypes, ArcRotateCamera, Animation } from '@babylonjs/core';
 import { AdvancedDynamicTexture, Rectangle, TextBlock } from '@babylonjs/gui';
-import { X, MapPin, Trash2, Plus } from 'lucide-react';
+import { X, Trash2, Plus } from 'lucide-react';
 import { Button } from './ui/button';
 import { supabase, projectId } from '../supabase/client';
 import { showToast } from './utils/toast';
 import { usePanelStack } from '../hooks/usePanelStack';
 import { attachToModelSpace, fromModelSpace, toModelSpace } from './utils/xrModelSpace';
+import { registerAnnotationHistoryOps, type AnnotationRecord } from './utils/historyBridge';
 
 interface AnnotationToolProps {
   scene: Scene;
@@ -53,6 +54,52 @@ const AnnotationTool: React.FC<AnnotationToolProps> = ({ scene, roomId, onClose,
     if (!token) throw new Error('Not signed in');
     return { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' };
   }, []);
+
+  // Undo/redo bridge: the workspace's history stack calls these instead of talking to the
+  // annotations API itself, so this panel's list, the 3D pins and the server all stay in
+  // step. Deliberately does not dispatch naviz:annotationHistory - that event is for changes
+  // the USER made; replaying one must not push a new history entry.
+  useEffect(() => {
+    return registerAnnotationHistoryOps({
+      remove: async (id) => {
+        try {
+          const headers = await getAuthHeaders();
+          const response = await fetch(`${functionsBaseUrl}/api/annotations/${encodeURIComponent(roomId)}/${id}`, {
+            method: 'DELETE',
+            headers,
+          });
+          if (!response.ok) return false;
+          setAnnotations((prev) => prev.filter((a) => a.id !== id));
+          return true;
+        } catch (error) {
+          console.error('Undo could not delete the note:', error);
+          return false;
+        }
+      },
+      restore: async (record: AnnotationRecord) => {
+        try {
+          const headers = await getAuthHeaders();
+          const response = await fetch(`${functionsBaseUrl}/api/annotations/${encodeURIComponent(roomId)}`, {
+            method: 'POST',
+            headers,
+            // `restoreOf` asks the server to put the deleted note's own archived copy back
+            // (original id, author and createdAt) instead of posting a new note attributed to
+            // whoever pressed Ctrl+Z - the client is not trusted to name an author.
+            body: JSON.stringify({ text: record.text, position: record.position, restoreOf: record.id }),
+          });
+          if (!response.ok) return null;
+          const data = await response.json();
+          const annotation = data?.annotation as AnnotationRecord | undefined;
+          if (!annotation) return null;
+          setAnnotations((prev) => (prev.some((a) => a.id === annotation.id) ? prev : [...prev, annotation]));
+          return annotation;
+        } catch (error) {
+          console.error('Undo could not restore the note:', error);
+          return null;
+        }
+      },
+    });
+  }, [roomId, getAuthHeaders]);
 
   // Load existing annotations for this workspace
   useEffect(() => {
@@ -253,11 +300,13 @@ const AnnotationTool: React.FC<AnnotationToolProps> = ({ scene, roomId, onClose,
     const card = new Rectangle(`annotation_popup_${openNoteId}`);
     card.width = '100%';
     card.height = '100%';
-    card.cornerRadius = 16;
-    card.color = '#d97706';
+    card.cornerRadius = 22;
+    // Amber rim kept (it identifies a note) but on the same translucent navy as the rest of
+    // the glass panels, so the popup reads as part of the workspace instead of a slab.
+    card.color = '#fbbf24';
     card.thickness = 3;
-    card.background = '#1c1917';
-    card.alpha = 0.96;
+    card.background = '#0d1420';
+    card.alpha = 0.84;
     card.paddingTopInPixels = 16;
     card.paddingBottomInPixels = 16;
     card.paddingLeftInPixels = 18;
@@ -267,8 +316,8 @@ const AnnotationTool: React.FC<AnnotationToolProps> = ({ scene, roomId, onClose,
     card.onPointerClickObservable.add(() => setOpenNoteId(null));
 
     const text = new TextBlock(`annotation_popup_text_${openNoteId}`, annotation.text);
-    text.color = '#fde68a';
-    text.fontSize = 26;
+    text.color = '#fef3c7';
+    text.fontSize = 28;
     text.textWrapping = true;
     text.resizeToFit = true;
     card.addControl(text);
@@ -292,6 +341,11 @@ const AnnotationTool: React.FC<AnnotationToolProps> = ({ scene, roomId, onClose,
       if (!response.ok) throw new Error(`Failed to save annotation (${response.status})`);
       const data = await response.json();
       setAnnotations((prev) => [...prev, data.annotation]);
+      if (data?.annotation) {
+        window.dispatchEvent(new CustomEvent('naviz:annotationHistory', {
+          detail: { action: 'add', record: data.annotation },
+        }));
+      }
       showToast.success('Note added');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
@@ -317,7 +371,13 @@ const AnnotationTool: React.FC<AnnotationToolProps> = ({ scene, roomId, onClose,
         const body = await response.json().catch(() => null);
         throw new Error(body?.error || `Failed to delete (${response.status})`);
       }
+      const removed = annotations.find((a) => a.id === id);
       setAnnotations((prev) => prev.filter((a) => a.id !== id));
+      if (removed) {
+        window.dispatchEvent(new CustomEvent('naviz:annotationHistory', {
+          detail: { action: 'delete', record: removed },
+        }));
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       console.error('Failed to delete annotation:', message);
@@ -342,13 +402,13 @@ const AnnotationTool: React.FC<AnnotationToolProps> = ({ scene, roomId, onClose,
   };
 
   return (
-    <div ref={panelRef} style={panelStyle} className={`fixed left-4 z-40 w-80 max-w-[90vw] bg-gray-900/95 border border-cyan-500/20 rounded-lg shadow-2xl text-white flex-col max-h-[70vh] ${visible ? 'flex' : 'hidden'}`}>
-      <div className="flex items-center justify-between p-4 border-b border-gray-700 shrink-0">
-        <div className="flex items-center gap-2">
-          <MapPin className="w-4 h-4 text-amber-400" />
-          <h3 className="font-display font-semibold">Annotations</h3>
-        </div>
-        <button onClick={onClose} className="text-gray-400 hover:text-white transition-colors" aria-label="Close annotations">
+    <div ref={panelRef} style={panelStyle} className={`nz-toolcard fixed left-4 z-40 w-80 max-w-[90vw] text-white flex-col max-h-[70vh] overflow-hidden ${visible ? 'flex' : 'hidden'}`}>
+      <div className="nz-toolcard-head shrink-0">
+        <span className="nz-toolcard-title">
+          <span className="nz-toolcard-dot" /> Annotations
+          <span className="nz-toolcard-hint">tap a pin</span>
+        </span>
+        <button onClick={onClose} className="nz-toolcard-x" aria-label="Close annotations">
           <X className="w-4 h-4" />
         </button>
       </div>

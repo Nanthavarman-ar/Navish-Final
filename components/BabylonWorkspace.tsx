@@ -7,6 +7,8 @@ import './BabylonWorkspace/glassWorkspace.css';
 // Loaded after glassWorkspace.css on purpose: it re-opens the baked-opacity rules for the
 // units panel and floor picker so they read as glass instead of flat slabs.
 import './BabylonWorkspace/glassFloors.css';
+// Also after glassWorkspace.css: swatch/annotation tool cards and dock button states.
+import './BabylonWorkspace/glassPanels.css';
 
 // Core Babylon.js imports only (minimal for initial load)
 import { Engine, Scene, ArcRotateCamera, FreeCamera, UniversalCamera, HemisphericLight, DirectionalLight, PointLight, Vector3, Vector2, Quaternion, Color3, Color4, Mesh, AbstractMesh, StandardMaterial, DefaultRenderingPipeline, SSAO2RenderingPipeline, SSRRenderingPipeline, TAARenderingPipeline, IblShadowsRenderPipeline, HighlightLayer, PBRMaterial, Material, ImageProcessingConfiguration, ColorCurves, PointerInfo, PickingInfo, Camera, PointerEventTypes, ParticleSystem, MeshBuilder, Texture, GizmoManager, GizmoAnchorPoint, ShadowGenerator, CascadedShadowGenerator, Ray, Axis, BoundingBoxRenderer, FSR1RenderingPipeline, GIRSMManager, GIRSM, ReflectiveShadowMap, ReflectionProbe, RenderTargetTexture } from '@babylonjs/core';
@@ -21,7 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { Separator } from './ui/separator';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
-import { Maximize, MapPin, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Move, RotateCw, Maximize2, X, FlipHorizontal, Trash2, Home, SwitchCamera, Ruler, HelpCircle } from 'lucide-react';
+import { Maximize, MapPin, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Move, RotateCw, Maximize2, X, FlipHorizontal, Trash2, Home, SwitchCamera, Ruler, HelpCircle, Undo2, Redo2, RotateCcw } from 'lucide-react';
 import { XRQuickButtons } from './BabylonWorkspace/XRQuickButtons';
 
 // Import proper hooks from hooks directory
@@ -51,6 +53,78 @@ import { featureCategories } from '../config/featureCategories';
 // list: the plot layout and the 360 tour. Everything else is studio toolkit.
 const CLIENT_VISIBLE_FEATURES = new Set(['showSitePlan', 'showPanoramaTour']);
 
+// --- Undo/redo state capture ------------------------------------------------
+// Module-level so the same shapes can be captured and restored in both directions (undo
+// and redo) without being re-created on every render.
+
+function captureTransformState(mesh: Mesh) {
+  return {
+    position: mesh.position.clone(),
+    rotationQuaternion: mesh.rotationQuaternion ? mesh.rotationQuaternion.clone() : null,
+    rotation: mesh.rotation.clone(),
+    scaling: mesh.scaling.clone(),
+  };
+}
+
+/** Every material property the undo/redo path restores, for Standard and PBR materials. */
+function snapshotMaterialState(material: Material): Record<string, any> | null {
+  if (material instanceof StandardMaterial) {
+    return {
+      kind: 'standard',
+      diffuseColor: material.diffuseColor.clone(),
+      specularColor: material.specularColor.clone(),
+      emissiveColor: material.emissiveColor.clone(),
+      alpha: material.alpha,
+      specularPower: material.specularPower,
+      diffuseTexture: material.diffuseTexture,
+      bumpTexture: material.bumpTexture,
+      emissiveTexture: material.emissiveTexture,
+    };
+  }
+  if (material instanceof PBRMaterial) {
+    return {
+      kind: 'pbr',
+      albedoColor: material.albedoColor.clone(),
+      emissiveColor: material.emissiveColor.clone(),
+      alpha: material.alpha,
+      metallic: material.metallic,
+      roughness: material.roughness,
+      environmentIntensity: material.environmentIntensity,
+      reflectivityColor: material.reflectivityColor ? material.reflectivityColor.clone() : null,
+      indexOfRefraction: material.indexOfRefraction,
+      albedoTexture: material.albedoTexture,
+      bumpTexture: material.bumpTexture,
+      emissiveTexture: material.emissiveTexture,
+    };
+  }
+  return null;
+}
+
+function applyMaterialState(material: Material, snap: Record<string, any>): void {
+  if (material instanceof StandardMaterial && snap.kind === 'standard') {
+    material.diffuseColor = snap.diffuseColor.clone();
+    material.specularColor = snap.specularColor.clone();
+    material.emissiveColor = snap.emissiveColor.clone();
+    material.alpha = snap.alpha;
+    material.specularPower = snap.specularPower;
+    material.diffuseTexture = snap.diffuseTexture ?? null;
+    material.bumpTexture = snap.bumpTexture ?? null;
+    material.emissiveTexture = snap.emissiveTexture ?? null;
+  } else if (material instanceof PBRMaterial && snap.kind === 'pbr') {
+    material.albedoColor = snap.albedoColor.clone();
+    material.emissiveColor = snap.emissiveColor.clone();
+    material.alpha = snap.alpha;
+    material.metallic = snap.metallic;
+    material.roughness = snap.roughness;
+    material.environmentIntensity = snap.environmentIntensity;
+    if (snap.reflectivityColor) material.reflectivityColor = snap.reflectivityColor.clone();
+    material.indexOfRefraction = snap.indexOfRefraction;
+    material.albedoTexture = snap.albedoTexture ?? null;
+    material.bumpTexture = snap.bumpTexture ?? null;
+    material.emissiveTexture = snap.emissiveTexture ?? null;
+  }
+}
+
 // Manager imports
 import { AnalyticsManager } from './AnalyticsManager';
 import { FeatureManager } from './FeatureManager';
@@ -79,7 +153,8 @@ import { SimulationManager } from './SimulationManager';
 import { SustainabilityManager, SustainabilityReport } from './SustainabilityManager';
 import { PresentationManager } from './PresentationManager';
 import { IoTManager } from './IoTManager';
-import { captureSceneEdits, applySceneEdits, mergeAndSaveSceneEdits, loadSceneEdits, type SceneEditsData } from './utils/sceneEditsPersistence';
+import { captureSceneEdits, applySceneEdits, mergeAndSaveSceneEdits, loadSceneEdits, type SceneEditsData, type SavedSwatchMarker } from './utils/sceneEditsPersistence';
+import { getAnnotationHistoryOps, getSwatchHistoryOps, type AnnotationRecord } from './utils/historyBridge';
 import { mergeDecorativeMeshes, thinInstanceDecorativeMeshes, isDecorativeClutterMesh } from './utils/meshMerging';
 import { runChunked } from './utils/runChunked';
 import { enhanceImportedMaterials } from './utils/materialEnhancement';
@@ -1555,8 +1630,21 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     | { kind: 'transform'; mesh: Mesh; position: Vector3; rotationQuaternion: Quaternion | null; rotation: Vector3; scaling: Vector3 }
     | { kind: 'material'; material: Material; snapshot: Record<string, any> }
     | { kind: 'materialSwap'; mesh: AbstractMesh; previousMaterial: Material }
+    // Notes and material-swatch markers are stored outside the mesh list, so these carry
+    // the record itself and are replayed through the panels' registered operations (see
+    // utils/historyBridge.ts).
+    | { kind: 'annotation'; action: 'add' | 'delete'; record: AnnotationRecord }
+    | { kind: 'swatch'; action: 'add' | 'delete'; marker: SavedSwatchMarker }
     | { kind: 'delete'; mesh: AbstractMesh };
   const undoHistoryRef = useRef<UndoEntry[]>([]);
+  // Everything popped off the undo stack, inverted - Ctrl+Shift+Z / the dock's Redo.
+  const redoHistoryRef = useRef<UndoEntry[]>([]);
+  // Counts so the dock's Undo/Redo buttons can disable themselves and re-render after an
+  // edit; the stacks themselves are refs and would not trigger that on their own.
+  const [historyDepth, setHistoryDepth] = React.useState({ undo: 0, redo: 0 });
+  const syncHistoryDepth = React.useCallback(() => {
+    setHistoryDepth({ undo: undoHistoryRef.current.length, redo: redoHistoryRef.current.length });
+  }, []);
   // Debounce handle for the auto-save scheduled by pushUndo() (declared further below,
   // once loadedModelMeshesRef/currentModelId are in scope) - one timer shared across every
   // edit source (gizmo, Mirror, Material Editor, Property Inspector) so a burst of edits
@@ -1585,6 +1673,22 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   const floodOnRef = useRef(floodOn);
   useEffect(() => { floodOnRef.current = floodOn; }, [floodOn]);
   const [currentModelId, setCurrentModelId] = React.useState<string>('default-model');
+  // Undo entries hold live scene handles (mesh, material) and model-scoped payloads (note and
+  // swatch-marker records), so a stack is only valid for the model it was recorded against.
+  // Loading another model disposes those meshes and switches every feature's roomId - keeping
+  // the stacks would let Ctrl+Z move an object in the newly loaded scene, or replay a note
+  // edit against the wrong model's notes. This clears the moment the load switches ids (that
+  // happens before SceneLoader.Append, so it precedes any new mesh).
+  const historyModelIdRef = useRef(currentModelId);
+  React.useEffect(() => {
+    if (historyModelIdRef.current === currentModelId) return;
+    historyModelIdRef.current = currentModelId;
+    if (undoHistoryRef.current.length === 0 && redoHistoryRef.current.length === 0) return;
+    undoHistoryRef.current.length = 0;
+    redoHistoryRef.current.length = 0;
+    syncHistoryDepth();
+    showToast.info('Undo history cleared', 'Undo only applies to the model it was edited on');
+  }, [currentModelId, syncHistoryDepth]);
   // Guided first-run tour: shown once per browser, replayable from the dock's Guide button.
   const [tourOpen, setTourOpen] = React.useState(false);
   React.useEffect(() => {
@@ -2149,8 +2253,11 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   const pushUndo = useCallback((entry: UndoEntry) => {
     undoHistoryRef.current.push(entry);
     if (undoHistoryRef.current.length > 50) undoHistoryRef.current.shift();
+    // A fresh edit after undoing invalidates the redo branch - the usual editor rule.
+    redoHistoryRef.current.length = 0;
+    syncHistoryDepth();
     scheduleAutoSave();
-  }, [scheduleAutoSave]);
+  }, [scheduleAutoSave, syncHistoryDepth]);
 
   // One-shot flip of the selected mesh across its local X axis (left-right mirror) -
   // negating a scaling component is the standard way to mirror a mesh in Babylon;
@@ -5639,6 +5746,186 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     }
   }, [enableFeature, disableFeature, setTransformMode, setCameraActive, isAdmin]);
 
+  // --- Undo / redo / reset --------------------------------------------------
+  // One implementation for both directions: applying an entry captures the state it is
+  // about to replace, and that capture becomes the entry for the opposite direction. The
+  // apply logic used to live inline in the Ctrl+Z branch below, which made redo impossible
+  // without a second copy of every kind - and the dock's buttons need the same path.
+  const applyHistoryEntry = (entry: UndoEntry, direction: 'undo' | 'redo'): UndoEntry | Promise<UndoEntry | null> | null => {
+    if (entry.kind === 'transform') {
+      if (entry.mesh.isDisposed()) return null;
+      const inverse: UndoEntry = { kind: 'transform', mesh: entry.mesh, ...captureTransformState(entry.mesh) };
+      // The mesh may have been deselected and re-frozen since the edit this is reverting -
+      // a frozen mesh silently ignores these writes, which would make Undo do nothing.
+      const wasFrozen = entry.mesh !== pivotedMeshRef.current;
+      if (wasFrozen) {
+        entry.mesh.unfreezeWorldMatrix();
+        entry.mesh.doNotSyncBoundingInfo = false;
+      }
+      entry.mesh.position.copyFrom(entry.position);
+      if (entry.rotationQuaternion) entry.mesh.rotationQuaternion = entry.rotationQuaternion.clone();
+      else entry.mesh.rotation.copyFrom(entry.rotation);
+      entry.mesh.scaling.copyFrom(entry.scaling);
+      if (wasFrozen && entry.mesh.getTotalVertices() > 0 && !isLiveTransform(entry.mesh)) {
+        entry.mesh.freezeWorldMatrix();
+        entry.mesh.doNotSyncBoundingInfo = true;
+      }
+      return inverse;
+    }
+    if (entry.kind === 'material') {
+      const current = snapshotMaterialState(entry.material);
+      applyMaterialState(entry.material, entry.snapshot);
+      return current ? { kind: 'material', material: entry.material, snapshot: current } : null;
+    }
+    if (entry.kind === 'materialSwap') {
+      if (entry.mesh.isDisposed()) return null;
+      const abandoned = entry.mesh.material;
+      entry.mesh.material = entry.previousMaterial;
+      if (!abandoned) return null;
+      // The material just left behind (e.g. a WaterMaterial from MaterialEditor's type
+      // switcher) may own scene-level listeners only that panel can tear down.
+      window.dispatchEvent(new CustomEvent('naviz:materialAbandoned', { detail: { material: abandoned } }));
+      return { kind: 'materialSwap', mesh: entry.mesh, previousMaterial: abandoned };
+    }
+    if (entry.kind === 'annotation') {
+      const ops = getAnnotationHistoryOps();
+      if (!ops) {
+        showToast.info('Open Annotations to replay that note change');
+        return null;
+      }
+      // Undoing an added note deletes it; undoing a deleted note posts it back. The server
+      // issues a new id for a restored note, so the inverse entry is built from whatever
+      // the restore call returns rather than from this entry's stale id.
+      if (entry.action === 'add') {
+        return ops.remove(entry.record.id).then((ok) => (
+          ok ? { kind: 'annotation' as const, action: 'delete' as const, record: entry.record } : null
+        ));
+      }
+      return ops.restore(entry.record).then((restored) => (
+        restored ? { kind: 'annotation' as const, action: 'add' as const, record: restored } : null
+      ));
+    }
+    if (entry.kind === 'swatch') {
+      const ops = getSwatchHistoryOps();
+      if (!ops) {
+        showToast.info('Open Material swatches to replay that marker change');
+        return null;
+      }
+      if (entry.action === 'add') {
+        return ops.remove(entry.marker.id).then((ok) => (
+          ok ? { kind: 'swatch' as const, action: 'delete' as const, marker: entry.marker } : null
+        ));
+      }
+      return ops.restore(entry.marker).then((ok) => (
+        ok ? { kind: 'swatch' as const, action: 'add' as const, marker: entry.marker } : null
+      ));
+    }
+    // 'delete' is a soft delete (setEnabled(false)), so it replays in either direction:
+    // undo brings the mesh back, redo hides it again.
+    if (entry.mesh.isDisposed()) return null;
+    const restore = direction === 'undo';
+    entry.mesh.setEnabled(restore);
+    if (restore) {
+      setSelectedMesh(entry.mesh as Mesh);
+    } else if (workspaceState.selectedMesh === entry.mesh) {
+      setTransformMode('none');
+      setSelectedMesh(null);
+    }
+    return entry;
+  };
+
+  // Note and swatch-marker steps persist asynchronously (they go through the panels' API
+  // calls), so a step can return a promise. An entry is popped only once it has actually
+  // been applied, and a second shortcut press while one is in flight is ignored rather than
+  // applying the stack out of order.
+  const historyApplyingRef = useRef(false);
+
+  const finishHistoryStep = (
+    direction: 'undo' | 'redo',
+    entry: UndoEntry,
+    inverse: UndoEntry | null,
+  ) => {
+    const stack = direction === 'undo' ? undoHistoryRef.current : redoHistoryRef.current;
+    if (stack[stack.length - 1] === entry) stack.pop();
+    if (inverse) (direction === 'undo' ? redoHistoryRef.current : undoHistoryRef.current).push(inverse);
+    syncHistoryDepth();
+    scheduleAutoSave();
+  };
+
+  const stepHistory = (direction: 'undo' | 'redo') => {
+    if (historyApplyingRef.current) return;
+    const stack = direction === 'undo' ? undoHistoryRef.current : redoHistoryRef.current;
+    const entry = stack[stack.length - 1];
+    if (!entry) {
+      showToast.info(direction === 'undo' ? 'Nothing to undo' : 'Nothing to redo');
+      syncHistoryDepth();
+      return;
+    }
+    const successLabel = direction === 'undo'
+      ? (entry.kind === 'delete' ? 'Restored' : 'Undone')
+      : (entry.kind === 'delete' ? 'Deleted again' : 'Redone');
+    const result = applyHistoryEntry(entry, direction);
+    if (result && typeof (result as Promise<unknown>).then === 'function') {
+      historyApplyingRef.current = true;
+      void (result as Promise<UndoEntry | null>)
+        .then((inverse) => {
+          if (!inverse) {
+            // A failed note/marker operation (offline, permission, deleted on the server) -
+            // keep the entry on the stack so it can be retried rather than silently dropping
+            // the user's change out of history.
+            showToast.error(direction === 'undo' ? 'Could not undo that change' : 'Could not redo that change');
+            return;
+          }
+          finishHistoryStep(direction, entry, inverse);
+          showToast.success(successLabel);
+        })
+        .catch(() => showToast.error('Could not reach the server for that change'))
+        .finally(() => {
+          historyApplyingRef.current = false;
+          syncHistoryDepth();
+        });
+      return;
+    }
+    // Only reached when the entry applied synchronously (mesh/material kinds). A null result
+    // means the target no longer exists (e.g. a model reload disposed the mesh): drop the
+    // dead entry instead of leaving Ctrl+Z permanently stuck on it.
+    finishHistoryStep(direction, entry, result as UndoEntry | null);
+    if (result) showToast.success(successLabel);
+    else showToast.info('That change can no longer be undone');
+  };
+
+  const undoLast = () => stepHistory('undo');
+  const redoLast = () => stepHistory('redo');
+
+  // Reset = undo every edit in this session's history and refit the view, so a model that
+  // has been dragged/property-edited (or had notes and swatch markers added or removed) is
+  // one click away from how it was opened. Notes and markers persist asynchronously, so this
+  // applies each step in order and waits for it. Deliberately leaves no redo trail - this is
+  // the "start again" control.
+  const resetSessionEdits = async () => {
+    if (historyApplyingRef.current) return;
+    const count = undoHistoryRef.current.length;
+    if (count === 0) {
+      showToast.info('Nothing to reset', 'No edits have been made since this model was opened');
+      runAutoZoom();
+      return;
+    }
+    historyApplyingRef.current = true;
+    try {
+      while (undoHistoryRef.current.length > 0) {
+        const entry = undoHistoryRef.current.pop();
+        if (entry) await applyHistoryEntry(entry, 'undo');
+      }
+    } finally {
+      redoHistoryRef.current.length = 0;
+      historyApplyingRef.current = false;
+      syncHistoryDepth();
+      scheduleAutoSave();
+      runAutoZoom();
+      showToast.success('Reset', `Reverted ${count} edit${count === 1 ? '' : 's'} from this session`);
+    }
+  };
+
   // Global keyboard shortcuts (must be after handleFeatureToggle)
   React.useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -5646,85 +5933,13 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       const key = e.key.toLowerCase();
       if (e.ctrlKey || e.metaKey) {
-        // Ctrl/Cmd+Z (undo) has to be handled here, inside the ctrl-key branch - this
-        // whole branch unconditionally returns at the end, and 'z' was never checked
-        // here, so every Ctrl+Z press fell into this block, matched none of the T/H/J/K/
-        // 1/2/3 shortcuts below, and hit that return before ever reaching the *separate*
-        // undo handler that used to live further down in this same function. That block
-        // was completely unreachable - undo never fired for anything, ever, regardless
-        // of how correct its own logic was.
-        if (key === 'z') {
+        // Ctrl/Cmd+Z = undo; Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y = redo. Both live inside this
+        // ctrl-key branch, which unconditionally returns at the end of it - the old undo
+        // block further down the same handler was unreachable for exactly that reason.
+        if (key === 'z' || key === 'y') {
           e.preventDefault();
-          const last = undoHistoryRef.current.pop();
-          if (!last) {
-            showToast.info('Nothing to undo');
-          } else if (last.kind === 'transform') {
-            // This mesh may well have been deselected (and, per the load-time freeze
-            // optimization, re-frozen) since the edit this undo is reverting - a frozen
-            // mesh silently ignores every position/rotation/scaling write below, which
-            // would make Undo visibly do nothing. Unfreeze first if it's not the mesh
-            // currently gizmo-attached (which is already unfrozen), and only re-freeze
-            // after if it wasn't - never re-freeze the one actively being edited.
-            const wasFrozen = last.mesh !== pivotedMeshRef.current;
-            if (wasFrozen) {
-              last.mesh.unfreezeWorldMatrix();
-              last.mesh.doNotSyncBoundingInfo = false;
-            }
-            last.mesh.position.copyFrom(last.position);
-            if (last.rotationQuaternion) {
-              last.mesh.rotationQuaternion = last.rotationQuaternion;
-            } else {
-              last.mesh.rotation.copyFrom(last.rotation);
-            }
-            last.mesh.scaling.copyFrom(last.scaling);
-            if (wasFrozen && last.mesh.getTotalVertices() > 0 && !isLiveTransform(last.mesh)) {
-              last.mesh.freezeWorldMatrix();
-              last.mesh.doNotSyncBoundingInfo = true;
-            }
-            showToast.success('Undone');
-          } else if (last.kind === 'material') {
-            const mat = last.material;
-            const snap = last.snapshot;
-            if (mat instanceof StandardMaterial && snap.kind === 'standard') {
-              mat.diffuseColor = snap.diffuseColor;
-              mat.specularColor = snap.specularColor;
-              mat.emissiveColor = snap.emissiveColor;
-              mat.alpha = snap.alpha;
-              mat.specularPower = snap.specularPower;
-              mat.diffuseTexture = snap.diffuseTexture ?? null;
-              mat.bumpTexture = snap.bumpTexture ?? null;
-              mat.emissiveTexture = snap.emissiveTexture ?? null;
-            } else if (mat instanceof PBRMaterial && snap.kind === 'pbr') {
-              mat.albedoColor = snap.albedoColor;
-              mat.emissiveColor = snap.emissiveColor;
-              mat.alpha = snap.alpha;
-              mat.metallic = snap.metallic;
-              mat.roughness = snap.roughness;
-              mat.environmentIntensity = snap.environmentIntensity;
-              if (snap.reflectivityColor) mat.reflectivityColor = snap.reflectivityColor;
-              mat.indexOfRefraction = snap.indexOfRefraction;
-              mat.albedoTexture = snap.albedoTexture ?? null;
-              mat.bumpTexture = snap.bumpTexture ?? null;
-              mat.emissiveTexture = snap.emissiveTexture ?? null;
-            }
-            showToast.success(`Undone material changes to "${mat.name}"`);
-          } else if (last.kind === 'materialSwap') {
-            // The material being replaced here (e.g. a WaterMaterial - see MaterialEditor.tsx's
-            // applyMaterialType) may itself own scene-level listeners (its render-list's
-            // onNewMeshAddedObservable hook) that only MaterialEditor knows how to tear down -
-            // it isn't mounted/listening for this undo any other way, so tell it which material
-            // just got abandoned rather than leaving that listener running forever.
-            const abandonedMaterial = last.mesh.material;
-            last.mesh.material = last.previousMaterial;
-            if (abandonedMaterial) {
-              window.dispatchEvent(new CustomEvent('naviz:materialAbandoned', { detail: { material: abandonedMaterial } }));
-            }
-            showToast.success('Undone material type change');
-          } else if (last.kind === 'delete') {
-            last.mesh.setEnabled(true);
-            setSelectedMesh(last.mesh as Mesh);
-            showToast.success('Restored');
-          }
+          if (key === 'y' || e.shiftKey) redoLast();
+          else undoLast();
           return;
         }
         if (key === 't') { e.preventDefault(); updateState({ topBarVisible: !topBarVisible }); }
@@ -5778,7 +5993,9 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [topBarVisible, leftPanelVisible, rightPanelVisible, bottomPanelVisible, updateState, setLayoutMode, handleFeatureToggle, featureStates, handleMirrorSelected, handleDeleteSelected]);
+    // undoLast/redoLast are re-created each render, so this listener re-binds; that is cheap
+    // and keeps Ctrl+Z honest against the current undo/redo stacks.
+  }, [topBarVisible, leftPanelVisible, rightPanelVisible, bottomPanelVisible, updateState, setLayoutMode, handleFeatureToggle, featureStates, handleMirrorSelected, handleDeleteSelected, undoLast, redoLast]);
 
   // Shift+scroll = fast zoom. wheelDeltaPercentage (see the camera setup above) already
   // makes scroll-zoom fast-when-far/precise-when-close, but a model can be viewed across a
@@ -5985,6 +6202,29 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   // mesh's material with a genuinely different object, so unlike ordinary property edits
   // this can't be undone by mutating properties on a snapshot - it has to swap the actual
   // previous material object back onto the mesh.
+  // Notes and material-swatch markers are not meshes, so they are reported by the panels
+  // that own their payloads and replayed through the operations those panels register (see
+  // utils/historyBridge.ts). This is what makes Ctrl+Z cover them, not just mesh/material
+  // edits - the reported gap when only scene edits were undoable.
+  React.useEffect(() => {
+    const onAnnotation = (e: Event) => {
+      const detail = (e as CustomEvent<{ action: 'add' | 'delete'; record: AnnotationRecord }>).detail;
+      if (!detail?.record?.id) return;
+      pushUndo({ kind: 'annotation', action: detail.action, record: detail.record });
+    };
+    const onSwatch = (e: Event) => {
+      const detail = (e as CustomEvent<{ action: 'add' | 'delete'; marker: SavedSwatchMarker }>).detail;
+      if (!detail?.marker?.id) return;
+      pushUndo({ kind: 'swatch', action: detail.action, marker: detail.marker });
+    };
+    window.addEventListener('naviz:annotationHistory', onAnnotation);
+    window.addEventListener('naviz:swatchHistory', onSwatch);
+    return () => {
+      window.removeEventListener('naviz:annotationHistory', onAnnotation);
+      window.removeEventListener('naviz:swatchHistory', onSwatch);
+    };
+  }, [pushUndo]);
+
   React.useEffect(() => {
     const handler = (e: Event) => {
       const ev = e as CustomEvent<{ mesh: AbstractMesh; previousMaterial: Material }>;
@@ -6371,6 +6611,43 @@ const getCategoryDescription = (categoryName: string): string => {
               >
                 <HelpCircle className="w-4 h-4" />
                 <span>Guide</span>
+              </button>
+              <span className="nz-dock-sep" aria-hidden />
+              <button
+                type="button"
+                className="nz-dock-btn"
+                disabled={historyDepth.undo === 0}
+                title={historyDepth.undo > 0
+                  ? `Undo (Ctrl+Z) - ${historyDepth.undo} step${historyDepth.undo === 1 ? '' : 's'} available`
+                  : 'Nothing to undo yet'}
+                onClick={undoLast}
+              >
+                <Undo2 className="w-4 h-4" />
+                <span>Undo</span>
+                <kbd className="nz-dock-key">Ctrl Z</kbd>
+              </button>
+              <button
+                type="button"
+                className="nz-dock-btn"
+                disabled={historyDepth.redo === 0}
+                title={historyDepth.redo > 0
+                  ? `Redo (Ctrl+Shift+Z) - ${historyDepth.redo} step${historyDepth.redo === 1 ? '' : 's'} available`
+                  : 'Nothing to redo'}
+                onClick={redoLast}
+              >
+                <Redo2 className="w-4 h-4" />
+                <span>Redo</span>
+                <kbd className="nz-dock-key">Ctrl ⇧ Z</kbd>
+              </button>
+              <button
+                type="button"
+                className="nz-dock-btn"
+                disabled={historyDepth.undo === 0}
+                title="Reset - undo every edit made since this model was opened (mesh, material, notes and swatch markers) and refit the view"
+                onClick={() => { void resetSessionEdits(); }}
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Reset</span>
               </button>
             </div>
             <GuidedTour open={tourOpen} onClose={() => setTourOpen(false)} />

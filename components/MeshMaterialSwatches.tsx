@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Scene, Mesh, AbstractMesh, Material, MultiMaterial, MeshBuilder, StandardMaterial, PBRMaterial, DynamicTexture, Texture, BaseTexture, Color3, Vector3, PointerEventTypes, VertexBuffer } from '@babylonjs/core';
 import { AdvancedDynamicTexture, Rectangle, StackPanel, Image as GuiImage } from '@babylonjs/gui';
-import { X, Palette, Trash2, Plus, Upload } from 'lucide-react';
+import { X, Trash2, Plus, Upload } from 'lucide-react';
 import { Button } from './ui/button';
 import { showToast } from './utils/toast';
 import { usePanelStack } from '../hooks/usePanelStack';
@@ -10,6 +10,7 @@ import type { MaterialPreset } from './interfaces/MaterialInterfaces';
 import { loadSceneEdits, savePartialFeatureState, type SavedSwatchMarker, type SavedSwatchOption } from './utils/sceneEditsPersistence';
 import { resolveMeshRef } from './BabylonWorkspace/meshSceneHandlers';
 import { attachToModelSpace, toModelSpace } from './utils/xrModelSpace';
+import { registerSwatchHistoryOps } from './utils/historyBridge';
 
 interface MeshMaterialSwatchesProps {
   scene: Scene;
@@ -181,10 +182,41 @@ const MeshMaterialSwatches: React.FC<MeshMaterialSwatchesProps> = ({ scene, mate
   const [expandedMarkerId, setExpandedMarkerId] = useState<string | null>(null);
   const [openPopupMarkerId, setOpenPopupMarkerId] = useState<string | null>(null);
   const markerMeshesRef = useRef<Map<string, Mesh>>(new Map());
+  // Mirror of the marker list for the undo/redo operations below, which run after a render
+  // and must read the latest saved list rather than the one from their own closure.
+  const markersRef = useRef<SwatchMarker[]>([]);
+  useEffect(() => { markersRef.current = markers; }, [markers]);
   // A mutable snapshot, refreshed after each addCustomPreset call below - the "existing
   // material slots" reuse row needs to reflect a texture just uploaded and registered
   // within this same session, not only the ~14 presets MaterialManager ships with.
   const [presets, setPresets] = useState<MaterialPreset[]>(() => materialManager.getMaterialPresets());
+
+  // Undo/redo bridge: marker add/delete is a change to this model's scene-edits record, not
+  // to a mesh, so the workspace's history replays it through these operations instead of
+  // duplicating the persistence (and its failure handling) there. Replays deliberately do
+  // not dispatch naviz:swatchHistory.
+  useEffect(() => {
+    return registerSwatchHistoryOps({
+      remove: async (id) => {
+        const current = markersRef.current;
+        const next = current.filter((m) => m.id !== id);
+        if (next.length === current.length) return true;
+        setMarkers(next);
+        const saved = await savePartialFeatureState(roomId, { swatches: next });
+        if (!saved) setMarkers(current);
+        return saved;
+      },
+      restore: async (marker) => {
+        const current = markersRef.current;
+        if (current.some((m) => m.id === marker.id)) return true;
+        const next = [...current, marker];
+        setMarkers(next);
+        const saved = await savePartialFeatureState(roomId, { swatches: next });
+        if (!saved) setMarkers(current);
+        return saved;
+      },
+    });
+  }, [roomId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -495,10 +527,12 @@ const MeshMaterialSwatches: React.FC<MeshMaterialSwatchesProps> = ({ scene, mate
       card.width = '100%';
       card.height = '100%';
       card.cornerRadius = 34;
-      card.color = '#ff4d4f';
+      // Cyan rim + a translucent navy fill, matching the workspace's glass panels - this used
+      // to be a red-rimmed, opaque brown-black card that read as a system error dialog.
+      card.color = '#38bdf8';
       card.thickness = 3;
-      card.background = '#1c1917';
-      card.alpha = 0.96;
+      card.background = '#0d1420';
+      card.alpha = 0.82;
       texture.addControl(card);
 
       const row = new StackPanel(`swatch_popup_row_${id}`);
@@ -642,6 +676,7 @@ const MeshMaterialSwatches: React.FC<MeshMaterialSwatchesProps> = ({ scene, mate
     // reload, never visible to any other client.
     const saved = await savePartialFeatureState(roomId, { swatches: next });
     if (saved) {
+      window.dispatchEvent(new CustomEvent('naviz:swatchHistory', { detail: { action: 'add', marker } }));
       showToast.success('Material swatch marker added');
       setDraftMarker(null);
       setDraftOptions([]);
@@ -652,23 +687,26 @@ const MeshMaterialSwatches: React.FC<MeshMaterialSwatchesProps> = ({ scene, mate
 
   const handleDeleteMarker = async (id: string) => {
     const previous = markers;
+    const removed = markers.find((m) => m.id === id);
     const next = markers.filter((m) => m.id !== id);
     setMarkers(next);
     const saved = await savePartialFeatureState(roomId, { swatches: next });
     if (!saved) {
       setMarkers(previous); // undo the optimistic removal - it never actually left the server
       showToast.error('Could not delete this marker', 'Try again');
+    } else if (removed) {
+      window.dispatchEvent(new CustomEvent('naviz:swatchHistory', { detail: { action: 'delete', marker: removed } }));
     }
   };
 
   return (
-    <div ref={panelRef} style={panelStyle} className={`fixed right-4 z-40 w-80 max-w-[90vw] bg-gray-900/95 border border-cyan-500/20 rounded-lg shadow-2xl text-white flex-col max-h-[70vh] ${visible ? 'flex' : 'hidden'}`}>
-      <div className="flex items-center justify-between p-4 border-b border-gray-700 shrink-0">
-        <div className="flex items-center gap-2">
-          <Palette className="w-4 h-4 text-cyan-400" />
-          <h3 className="font-display font-semibold">Material Swatches</h3>
-        </div>
-        <button onClick={onClose} className="text-gray-400 hover:text-white transition-colors" aria-label="Close material swatches">
+    <div ref={panelRef} style={panelStyle} className={`nz-toolcard fixed right-4 z-40 w-80 max-w-[90vw] text-white flex-col max-h-[70vh] overflow-hidden ${visible ? 'flex' : 'hidden'}`}>
+      <div className="nz-toolcard-head shrink-0">
+        <span className="nz-toolcard-title">
+          <span className="nz-toolcard-dot" /> Material swatches
+          <span className="nz-toolcard-hint">pick a finish</span>
+        </span>
+        <button onClick={onClose} className="nz-toolcard-x" aria-label="Close material swatches">
           <X className="w-4 h-4" />
         </button>
       </div>

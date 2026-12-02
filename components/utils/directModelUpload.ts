@@ -13,6 +13,9 @@ export interface FinalizeModelUploadParams {
   format: string;
   thumbnailPath?: string;
   thumbnailR2Key?: string;
+  // Bytes of the thumbnail, recorded on the model so deleting it can remove the object and
+  // the admin Storage tab can count it (see server/index.tsx's deleteModelAssets).
+  thumbnailSize?: number;
   title: string;
   description: string;
   tags: string;

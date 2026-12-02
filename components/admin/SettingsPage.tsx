@@ -39,6 +39,17 @@ interface PackageForm {
   payLink: string;
 }
 
+// Sizes in this panel are read by a person deciding whether to delete something, so they
+// are shown in the unit that is easiest to judge (KB under 1MB, one decimal of MB, GB above).
+function formatBytes(bytes: number | undefined): string {
+  if (!bytes || bytes <= 0) return '0 KB';
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
 /** The shipped prices, as editable form values (all strings, so a field can be cleared). */
 const defaultPackageForms = (): Record<string, PackageForm> =>
   Object.fromEntries(
@@ -108,12 +119,21 @@ export function SettingsPage() {
 
   const [isSaving, setIsSaving] = useState(false);
 
-  // Real storage figure from /stats (the page used to show a hardcoded "2.4 GB / 10 GB").
-  const [storageUsed, setStorageUsed] = useState<string | null>(null);
+  // Real storage figures from /stats (the page used to show a hardcoded "2.4 GB / 10 GB").
+  // The total is what the model records report - file + thumbnail per upload - so the panel
+  // can also break it down and name the largest models instead of showing one opaque number.
+  const [storage, setStorage] = useState<{
+    storageUsed?: string;
+    storageBytes?: number;
+    modelBytes?: number;
+    thumbnailBytes?: number;
+    storageModelCount?: number;
+    storageByModel?: { id: string; name: string; bytes: number; provider?: string }[];
+  } | null>(null);
   useEffect(() => {
     apiCall('/stats')
-      .then((data) => setStorageUsed(data?.stats?.storageUsed ?? null))
-      .catch(() => setStorageUsed(null));
+      .then((data) => setStorage(data?.stats ?? null))
+      .catch(() => setStorage(null));
   }, []);
 
   const [newPassword, setNewPassword] = useState('');
@@ -642,10 +662,35 @@ export function SettingsPage() {
               <CardContent className="space-y-6">
                 <div>
                   <div className="flex items-center justify-between">
-                    <Label className="text-white">Storage used by models</Label>
-                    <span className="text-white font-medium">{storageUsed ?? '—'}</span>
+                    <Label className="text-white">Storage used</Label>
+                    <span className="text-white font-medium">{storage?.storageUsed ?? '—'}</span>
                   </div>
+                  <p className="text-sm text-gray-400 mt-1">
+                    {formatBytes(storage?.modelBytes)} of model files
+                    {storage?.thumbnailBytes ? ` plus ${formatBytes(storage.thumbnailBytes)} of thumbnails` : ', no thumbnail sizes recorded yet'}
+                    {typeof storage?.storageModelCount === 'number'
+                      ? ` across ${storage.storageModelCount} model${storage.storageModelCount === 1 ? '' : 's'}`
+                      : ''}
+                  </p>
                 </div>
+
+                {storage?.storageByModel && storage.storageByModel.length > 0 && (
+                  <div>
+                    <Label className="text-white">Largest models</Label>
+                    <ul className="mt-2 space-y-1">
+                      {storage.storageByModel.slice(0, 5).map((model) => (
+                        <li key={model.id} className="flex items-center justify-between gap-3 text-sm">
+                          <span className="truncate text-gray-300">{model.name}</span>
+                          <span className="shrink-0 text-gray-400">{formatBytes(model.bytes)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-3 text-xs text-gray-500">
+                      Deleting a model also removes its file and thumbnail from storage.
+                      Thumbnails uploaded before their size was recorded are not counted here.
+                    </p>
+                  </div>
+                )}
                 
                 <div className="flex items-center justify-between">
                   <div>

@@ -1,0 +1,67 @@
+/* ---------------------------------------------------------------------------
+   Material swatches + annotations - readable bodies on glass
+   ---------------------------------------------------------------------------
+   Both panels were still the old opaque gray-900 slab with gray-400/500 body
+   text, the last two surfaces in the workspace that were not glass and not
+   readable over a bright model. The chrome now comes from .nz-toolcard (same as
+   the measure tape / site plan / 360 tour), and the rules below lift the small
+   captions and lighten the inner slabs the panels are built from. Applies to
+   every tool card, so panels not individually restyled get the same benefit.
+--------------------------------------------------------------------------- */
+
+.nz-ws .nz-toolcard .text-gray-500 { color: rgba(232, 238, 247, 0.62) !important; }
+.nz-ws .nz-toolcard .text-gray-400 { color: rgba(232, 238, 247, 0.74) !important; }
+.nz-ws .nz-toolcard .text-gray-300 { color: rgba(232, 238, 247, 0.86) !important; }
+.nz-ws .nz-toolcard .text-gray-200,
+.nz-ws .nz-toolcard .text-gray-100 { color: #f2f7fd !important; }
+
+/* Inner slabs / inputs: translucent on the glass instead of another opaque layer. */
+.nz-ws .nz-toolcard .bg-slate-800,
+.nz-ws .nz-toolcard .bg-slate-800\/50,
+.nz-ws .nz-toolcard .bg-slate-800\/60,
+.nz-ws .nz-toolcard .bg-slate-900\/70 {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}
+.nz-ws .nz-toolcard .border-slate-600,
+.nz-ws .nz-toolcard .border-slate-700,
+.nz-ws .nz-toolcard .border-slate-700\/80 {
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+.nz-ws .nz-toolcard .border-gray-700 { border-color: rgba(255, 255, 255, 0.09) !important; }
+.nz-ws .nz-toolcard .placeholder-gray-500::placeholder { color: rgba(232, 238, 247, 0.45); }
+.nz-ws .nz-toolcard textarea,
+.nz-ws .nz-toolcard input[type='text'],
+.nz-ws .nz-toolcard input[type='number'] {
+  color: #eef4fb;
+}
+.nz-ws .nz-toolcard textarea:focus,
+.nz-ws .nz-toolcard input:focus { border-color: rgba(56, 189, 248, 0.6) !important; }
+
+/* Tool-card close button (the panels' own header X) */
+.nz-ws .nz-toolcard-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  color: rgba(232, 238, 247, 0.7);
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+.nz-ws .nz-toolcard-x:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* Undo / Redo in the bottom dock: disabled until there is something to do. */
+.nz-ws .nz-dock-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.nz-ws .nz-dock-btn:disabled:hover {
+  color: #c6d6e8;
+  background: transparent;
+}

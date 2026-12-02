@@ -3,7 +3,7 @@ import { cors } from 'npm:hono/cors'
 import { logger } from 'npm:hono/logger'
 import { csrf } from 'npm:hono/csrf'
 import { createClient } from 'npm:@supabase/supabase-js'
-import { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from 'npm:@aws-sdk/client-s3'
+import { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand, DeleteObjectCommand } from 'npm:@aws-sdk/client-s3'
 import { getSignedUrl } from 'npm:@aws-sdk/s3-request-presigner'
 import * as kv from './kv_store.tsx'
 import { getIoTService } from './iot_service.tsx'
@@ -266,6 +266,91 @@ function getR2Bucket(): string {
 // signed URLs, since these public-development URLs (or a custom domain) don't expire.
 function getR2PublicUrlBase(): string {
   return getEnvOrThrow('R2_PUBLIC_URL_BASE').replace(/\/+$/, '');
+}
+
+// ---- Model asset cleanup ---------------------------------------------------------
+// A model record can point at two objects: the model file and its thumbnail. R2 uploads
+// store the thumbnail key on the record; older records only kept its public URL, so the key
+// is recovered from that URL (the public base is a constant, see getR2PublicUrlBase).
+// Legacy Supabase uploads have signed URLs whose object path is recoverable the same way.
+//
+// Deletion only ever names paths the record itself carries - never a prefix - so a bug here
+// can remove an object the deleted model owned, but not another model's file.
+function r2KeyFromUrl(url: unknown): string | null {
+  if (typeof url !== 'string' || !url) return null;
+  try {
+    const base = getR2PublicUrlBase();
+    if (!url.startsWith(`${base}/`)) return null;
+    const key = decodeURIComponent(url.slice(base.length + 1).split('?')[0]);
+    return key || null;
+  } catch {
+    return null;
+  }
+}
+
+function supabaseObjectPathFromUrl(url: unknown): string | null {
+  if (typeof url !== 'string' || !url) return null;
+  const match = /\/storage\/v1\/object\/(?:sign|public)\/[^/]+\/([^?]+)/.exec(url);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function collectModelAssets(model: any): { r2Keys: string[]; supabasePaths: string[] } {
+  const r2Keys: string[] = [];
+  const supabasePaths: string[] = [];
+  const addR2 = (key: string | null) => { if (key && !r2Keys.includes(key)) r2Keys.push(key); };
+  const addSupabase = (path: string | null) => { if (path && !supabasePaths.includes(path)) supabasePaths.push(path); };
+
+  const fileRef = typeof model?.filePath === 'string' ? model.filePath : '';
+  if (model?.storageProvider === 'r2') {
+    // filePath holds the R2 key for these (see finalize-model-upload); an older record may
+    // instead have been written with the full public URL, so both shapes are accepted.
+    addR2(r2KeyFromUrl(fileRef) ?? (fileRef.startsWith('models/') ? fileRef : null));
+  } else if (fileRef) {
+    addSupabase(fileRef);
+  }
+
+  if (typeof model?.r2Key === 'string') addR2(model.r2Key);
+  if (typeof model?.thumbnailR2Key === 'string') addR2(model.thumbnailR2Key);
+  // The KTX2 texture upgrade (queue-ktx2-optimize) writes a SECOND object for the same
+  // model; without this it would outlive the model it belongs to.
+  if (typeof model?.ktx2Key === 'string') addR2(model.ktx2Key);
+  addR2(r2KeyFromUrl(model?.ktx2Url));
+  addR2(r2KeyFromUrl(model?.thumbnail));
+  addSupabase(supabaseObjectPathFromUrl(model?.thumbnail));
+  if (typeof model?.thumbnailPath === 'string' && model.thumbnailPath) addSupabase(model.thumbnailPath);
+
+  return { r2Keys, supabasePaths };
+}
+
+// Best-effort by design: a model must stay deletable if R2 or Storage is unreachable, so
+// failures are reported instead of thrown. The KV record is still removed (otherwise the
+// model would remain listed with no working file) and every failure is logged, audited and
+// returned so the leftover object can be found later.
+async function deleteModelAssets(model: any): Promise<{ r2Keys: string[]; supabasePaths: string[]; failures: string[] }> {
+  const { r2Keys, supabasePaths } = collectModelAssets(model);
+  const failures: string[] = [];
+
+  if (r2Keys.length > 0) {
+    const client = getR2Client();
+    for (const key of r2Keys) {
+      try {
+        await client.send(new DeleteObjectCommand({ Bucket: getR2Bucket(), Key: key }));
+      } catch (error) {
+        console.error(`R2 delete failed for ${key}:`, error);
+        failures.push(`r2:${key}`);
+      }
+    }
+  }
+
+  if (supabasePaths.length > 0) {
+    const { error } = await supabase.storage.from('make-cf230d31-models').remove(supabasePaths);
+    if (error) {
+      console.error('Supabase storage delete error:', error);
+      failures.push(...supabasePaths.map((path) => `supabase:${path}`));
+    }
+  }
+
+  return { r2Keys, supabasePaths, failures };
 }
 
 function requireAdminRole(user: any): { isAdmin: boolean; username: string } {
@@ -1219,7 +1304,7 @@ app.post('/make-server-cf230d31/finalize-model-upload', async (c) => {
     }
 
     const body = await c.req.json();
-    const { filePath, r2Key, fileName, fileSize, format, thumbnailPath, thumbnailR2Key, title, description, tags, assignedClients: assignedClientsRaw } = body;
+    const { filePath, r2Key, fileName, fileSize, format, thumbnailPath, thumbnailR2Key, thumbnailSize, title, description, tags, assignedClients: assignedClientsRaw } = body;
 
     if ((!filePath && !r2Key) || !fileName || !title) {
       return c.json({ error: 'Missing required fields (filePath or r2Key, fileName, title)' }, 400);
@@ -1267,6 +1352,11 @@ app.post('/make-server-cf230d31/finalize-model-upload', async (c) => {
       fileName,
       filePath: filePath || r2Key,
       storageProvider: r2Key ? 'r2' : 'supabase',
+      // Kept so a later delete can remove exactly these objects, and so storage reporting
+      // can count thumbnails too - neither key/size was recorded before.
+      r2Key: r2Key || undefined,
+      thumbnailR2Key: thumbnailR2Key || undefined,
+      thumbnailSize: Number(thumbnailSize) || 0,
       fileSize: Number(fileSize) || 0,
       format: String(format || fileName.split('.').pop() || '').toLowerCase(),
       uploadedBy: user.id,
@@ -1536,14 +1626,12 @@ app.delete('/make-server-cf230d31/models/:id', async (c) => {
       return c.json({ error: 'Model not found' }, 404);
     }
     
-    // Delete from storage
-    const { error: deleteError } = await supabase.storage
-      .from('make-cf230d31-models')
-      .remove([model.filePath]);
-    
-    if (deleteError) {
-      console.error('Storage delete error:', deleteError);
-    }
+    // Remove the model file AND its thumbnail, from whichever provider this record used.
+    // The previous code only called Supabase Storage with model.filePath: models uploaded
+    // through the R2 path store the R2 key in filePath, so that call matched nothing and
+    // left both the model and its thumbnail in the bucket forever. Thumbnails were never
+    // removed even for legacy Supabase uploads.
+    const assets = await deleteModelAssets(model);
     
     // Remove from KV store
     await kv.del(`model:${modelId}`);
@@ -1563,12 +1651,12 @@ app.delete('/make-server-cf230d31/models/:id', async (c) => {
       user.user_metadata?.username || 'admin',
       'MODEL_DELETED',
       model.name,
-      `Deleted model: ${model.name}`,
+      `Deleted model: ${model.name} (removed ${assets.r2Keys.length + assets.supabasePaths.length} stored file(s)${assets.failures.length > 0 ? `; ${assets.failures.length} failed: ${assets.failures.join(', ')}` : ''})`,
       c.req.header('cf-connecting-ip') || 'unknown',
       c.req.header('user-agent') || 'unknown'
     );
     
-    return c.json({ message: 'Model deleted successfully' });
+    return c.json({ message: 'Model deleted successfully', assets });
 
   } catch (error) {
     console.error('Delete error:', error);
@@ -2244,7 +2332,22 @@ app.get('/make-server-cf230d31/stats', async (c) => {
     const clients = users.filter(u => u.role === 'client');
     const logs = await kv.getByPrefix('audit_log:');
     
-    const totalSize = models.reduce((sum, model) => sum + (model.fileSize || 0), 0);
+    // Counted from what each model record reports: its file size plus its thumbnail's size
+    // (recorded from now on - thumbnails uploaded before that have no stored size, so this
+    // total is a floor rather than a guess, and the client says so in the Storage tab). The
+    // old figure was model files only, from records that never counted thumbnails at all.
+    const modelBytes = models.reduce((sum, model) => sum + (model.fileSize || 0), 0);
+    const thumbnailBytes = models.reduce((sum, model) => sum + (model.thumbnailSize || 0), 0);
+    const totalSize = modelBytes + thumbnailBytes;
+    const storageByModel = models
+      .map((model) => ({
+        id: model.id,
+        name: model.name,
+        bytes: (model.fileSize || 0) + (model.thumbnailSize || 0),
+        provider: model.storageProvider || 'supabase',
+        uploadDate: model.uploadDate,
+      }))
+      .sort((a, b) => b.bytes - a.bytes);
     const recentLogs = logs.filter(log => {
       const logTime = new Date(log.timestamp).getTime();
       const oneDayAgo = Date.now() - (24 * 60 * 60 * 1000);
@@ -2257,6 +2360,11 @@ app.get('/make-server-cf230d31/stats', async (c) => {
       totalUsers: users.length,
       storageUsed: (totalSize / (1024 * 1024 * 1024)).toFixed(2) + ' GB',
       storageBytes: totalSize,
+      modelBytes,
+      thumbnailBytes,
+      storageModelCount: models.length,
+      // Largest ten, for the admin Storage tab's breakdown.
+      storageByModel: storageByModel.slice(0, 10),
       totalViews: models.reduce((sum, model) => sum + (model.views || 0), 0),
       recentActivity: recentLogs.length,
       errorCount: logs.filter(log => log.severity === 'error').length,
@@ -2334,7 +2442,29 @@ app.post('/make-server-cf230d31/api/annotations/:roomId', async (c) => {
 
   try {
     const roomId = c.req.param('roomId');
-    const { text, position } = await c.req.json();
+    const { text, position, restoreOf } = await c.req.json();
+
+    // Undo of a delete asks for the note's own archived copy by id (see the DELETE route).
+    // The archive is authoritative for author and createdAt so an undo keeps the note's
+    // original attribution and place in the list - a client must not be able to name an
+    // author, which is why this is not simply "accept createdAt/authorName from the body".
+    // Falls through to a normal create if the archive has been cleared.
+    if (typeof restoreOf === 'string' && restoreOf) {
+      const archived = await kv.get(`annotation_archive:${roomId}:${restoreOf}`);
+      if (archived) {
+        const userRole = user.user_metadata?.role || 'client';
+        if (archived.authorId !== user.id && userRole !== 'admin') {
+          return c.json({ error: 'Access denied' }, 403);
+        }
+        const annotation = { ...archived };
+        delete annotation.deletedAt;
+        annotation.id = annotation.id || restoreOf;
+        await kv.set(`annotation:${roomId}:${annotation.id}`, annotation);
+        await kv.del(`annotation_archive:${roomId}:${restoreOf}`);
+        return c.json({ message: 'Annotation restored', annotation });
+      }
+    }
+
     if (!text || !position) {
       return c.json({ error: 'text and position are required' }, 400);
     }
@@ -2381,6 +2511,13 @@ app.delete('/make-server-cf230d31/api/annotations/:roomId/:annotationId', async 
       return c.json({ error: 'Access denied' }, 403);
     }
 
+    // Keep a copy so an undo (POST's restoreOf) can bring the note back with its original id,
+    // author and timestamp rather than as a brand-new note authored by whoever pressed
+    // Ctrl+Z. Keyed by id, so a delete/undo/delete cycle overwrites instead of piling up.
+    await kv.set(`annotation_archive:${roomId}:${annotationId}`, {
+      ...annotation,
+      deletedAt: new Date().toISOString(),
+    });
     await kv.del(key);
     return c.json({ message: 'Annotation deleted' });
   } catch (error) {
