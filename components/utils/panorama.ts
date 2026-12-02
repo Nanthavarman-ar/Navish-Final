@@ -1,4 +1,10 @@
 import { Engine, FreeCamera, Scene, Tools, Vector3, type Camera } from '@babylonjs/core';
+// Side-effect import: patches the real implementation onto
+// Tools.CreateScreenshotUsingRenderTargetAsync, which is otherwise a stub that always throws
+// (same fix BeforeAfterPanel.tsx/DesignReportPanel.tsx already carry). Without it, capturing
+// a 360 view only worked if one of those panels happened to be loaded first in the same
+// browser session - opened on its own, every face render failed before it started.
+import '@babylonjs/core/Misc/screenshotTools';
 
 /**
  * 360° tour viewpoints.

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArcRotateCamera,
   Color3,
@@ -6,10 +6,12 @@ import {
   CubeTexture,
   DynamicTexture,
   Engine,
+  Mesh,
   MeshBuilder,
   PointerEventTypes,
   Scene,
   StandardMaterial,
+  Texture,
   Vector3,
 } from '@babylonjs/core';
 import { X } from 'lucide-react';
@@ -35,6 +37,9 @@ export default function PanoramaViewer({ view, views, onNavigate, onClose }: Pan
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const navigateRef = useRef(onNavigate);
   navigateRef.current = onNavigate;
+  // Almost always means the stored face images themselves are broken/truncated - without
+  // saying so the viewer just sat on a black screen with no clue why.
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -44,12 +49,41 @@ export default function PanoramaViewer({ view, views, onNavigate, onClose }: Pan
     const scene = new Scene(engine);
     scene.clearColor = new Color4(0, 0, 0, 1);
 
+    setLoadError(false);
     let cube: CubeTexture | null = null;
+    let skybox: Mesh | null = null;
     try {
-      cube = CubeTexture.CreateFromImages(view.faces, scene, false);
-      scene.createDefaultSkybox(cube, false, 1000, 0);
+      // Constructed directly rather than via CubeTexture.CreateFromImages so a failed face
+      // decode can be reported (that helper takes no onError). Everything else mirrors it
+      // exactly: the url key is the concatenated face list (its unique texture-cache key),
+      // and noMipmap=false.
+      cube = new CubeTexture(view.faces.join(''), scene, null, false, view.faces, undefined, () => setLoadError(true));
+      cube.coordinatesMode = Texture.SKYBOX_MODE;
+      // The skybox itself is built by hand instead of with scene.createDefaultSkybox(...):
+      // that helper builds its material from `environmentTexture.clone()`, and cloning a
+      // cube texture made from six images does not carry the decoded faces over - the
+      // skybox then renders solid black even though the texture reports itself loaded.
+      // Verified directly against the installed Babylon build (default helper: black frame;
+      // this: the actual faces). That is exactly the reported "360 view opens but nothing
+      // shows" - only the room markers were visible, because those are ordinary meshes.
+      // LightingPresets.tsx builds its HDRI skybox by hand for the same clone problem.
+      skybox = MeshBuilder.CreateBox('pano-skybox', { size: 1000 }, scene);
+      skybox.infiniteDistance = true;
+      skybox.isPickable = false;
+      // A capture camera can sit several metres from a storey-height building; without this
+      // the box sides can fall outside the viewer camera's far plane and show through.
+      skybox.ignoreCameraMaxZ = true;
+      const skyboxMaterial = new StandardMaterial('pano-skybox-material', scene);
+      skyboxMaterial.backFaceCulling = false;
+      // A plain StandardMaterial in REFLECTIONMAP_SKYBOX mode (which SKYBOX_MODE is) samples
+      // the cube directly at full sharpness - what a look-around background needs, with no
+      // scene lights involved.
+      skyboxMaterial.disableLighting = true;
+      skyboxMaterial.reflectionTexture = cube;
+      skybox.material = skyboxMaterial;
     } catch (error) {
       console.error('Panorama skybox failed:', error);
+      setLoadError(true);
     }
 
     const camera = new ArcRotateCamera('pano-camera', -Math.PI / 2, Math.PI / 2, 1, Vector3.Zero(), scene);
@@ -129,6 +163,7 @@ export default function PanoramaViewer({ view, views, onNavigate, onClose }: Pan
       window.removeEventListener('resize', resize);
       scene.onPointerObservable.remove(pointerObserver);
       markerMeshes.forEach((mesh) => mesh.dispose(false, true));
+      skybox?.dispose();
       cube?.dispose();
       scene.dispose();
       engine.dispose();
@@ -149,6 +184,13 @@ export default function PanoramaViewer({ view, views, onNavigate, onClose }: Pan
 
       <div className="relative min-h-0 flex-1">
         <canvas ref={canvasRef} className="h-full w-full touch-none outline-hidden" />
+        {loadError && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">
+            <p className="max-w-sm rounded-lg border border-red-500/40 bg-slate-900/90 px-4 py-3 text-xs text-red-200">
+              This view&apos;s 360 images could not be loaded. Remove it and capture it again.
+            </p>
+          </div>
+        )}
       </div>
 
       {views.length > 1 && (
