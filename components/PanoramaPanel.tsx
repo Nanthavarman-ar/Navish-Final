@@ -64,19 +64,35 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
     setBusy(true);
     try {
       const view = await capturePanorama(renderEngine, scene, name || `View ${views.length + 1}`);
+      const meta = { id: view.id, name: view.name, position: view.position, yawDeg: view.yawDeg };
       localViews.current.set(view.id, view);
-      if (isAdmin && hasModel) {
-        await publishPanorama(modelId, view);
-        setViews((prev) => [
-          ...prev,
-          { id: view.id, name: view.name, position: view.position, yawDeg: view.yawDeg, updatedAt: new Date().toISOString() },
-        ]);
-        showToast.success('360 view saved', 'Your client link can open this tour now.');
-      } else {
-        showToast.info('360 view captured', 'Preview only - sign in as an admin to save it to the client link.');
-      }
       setName('');
       setActive(view);
+      if (isAdmin && hasModel) {
+        try {
+          // The six faces travel as data URLs, so the body is large enough that a failure is
+          // worth being able to see in the console rather than guessing at.
+          console.info(`[panorama] publishing ${view.id}: ${Math.round(JSON.stringify({ modelId, view }).length / 1024)} KB`);
+          await publishPanorama(modelId, view);
+          // Re-read the server's list rather than just appending locally: the optimistic
+          // append used to hide a save that never landed behind a row that vanished on reopen
+          // (reported as "capture runs, but no viewpoint is ever listed").
+          const saved = await listPanoramas(modelId).catch(() => null);
+          setViews(saved ?? [...views.map((v) => v), meta]);
+          showToast.success('360 view saved', 'Your client link can open this tour now.');
+        } catch (error) {
+          // Keep the capture usable for this session instead of discarding it - a failed save
+          // looked identical to a capture that never happened.
+          setViews((prev) => (prev.some((v) => v.id === view.id) ? prev : [...prev, meta]));
+          showToast.error(
+            'Captured, but not saved to the tour',
+            error instanceof Error ? error.message : 'The view is only in this browser for now',
+          );
+        }
+      } else {
+        setViews((prev) => (prev.some((v) => v.id === view.id) ? prev : [...prev, meta]));
+        showToast.info('360 view captured', 'Preview only - sign in as an admin to save it to the client link.');
+      }
     } catch (error) {
       console.error('Panorama capture failed:', error);
       showToast.error('Could not capture the view', error instanceof Error ? error.message : undefined);

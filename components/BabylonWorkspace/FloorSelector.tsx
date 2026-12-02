@@ -86,7 +86,10 @@ const FloorSelector: React.FC<FloorSelectorProps> = ({
                   <button
                     key={f.level}
                     type="button"
-                    onClick={() => setPending(f.level)}
+                    // A click enters the level outright. It used to only mark the row and
+                    // wait for the separate "Enter level" button, so clicking a floor looked
+                    // like it did nothing at all - which is exactly how it was reported.
+                    onClick={() => { setPending(f.level); onEnter(f.level); }}
                     aria-pressed={active === f.level}
                     className={`nz-floor-row w-full rounded-xl px-3 py-2 text-left transition-colors ${
                       active === f.level ? 'is-active' : ''

@@ -2062,13 +2062,17 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
 
   const enterLevel = React.useCallback((level: number) => {
     const camera = cameraRef.current;
-    if (!camera || !(camera as any).setTarget) {
-      showToast.info('Switch to Orbit mode to enter a floor');
+    if (!camera) {
+      showToast.info('Load a model first to enter a floor');
       return;
     }
-    const arcCam = camera as ArcRotateCamera;
     const bounds = getModelBounds();
-    if (!bounds) return;
+    if (!bounds) {
+      // Silently returning made a floor click look broken on a model that had not finished
+      // loading; say why instead.
+      showToast.info('Nothing to enter yet', 'The model has no meshes loaded');
+      return;
+    }
     const floors = sortedFloors(unitsConfig);
     const levels = floors.length ? floors.map((f) => f.level) : [level];
     const minLevel = Math.min(...levels);
@@ -2081,12 +2085,21 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     const y = typeof configured === 'number' && Number.isFinite(configured)
       ? configured
       : bounds.minY + (bounds.maxY - bounds.minY) * (0.18 + 0.64 * t);
-    arcCam.setTarget(new Vector3(bounds.center.x, y, bounds.center.z));
-    arcCam.radius = Math.max(bounds.size * 1.05, 2);
-    // Stay on whichever side the user is already looking from (jumping them to another
-    // face on every click was disorienting) but bring the elevation back to a readable one:
-    // "Enter level" should show that storey, not the roof or the underside of the slab.
-    arcCam.beta = Math.min(Math.max(arcCam.beta, 0.5), Math.PI / 2 - 0.02);
+    if (typeof (camera as any).setTarget === 'function') {
+      const arcCam = camera as ArcRotateCamera;
+      arcCam.setTarget(new Vector3(bounds.center.x, y, bounds.center.z));
+      arcCam.radius = Math.max(bounds.size * 1.05, 2);
+      // Stay on whichever side the user is already looking from (jumping them to another
+      // face on every click was disorienting) but bring the elevation back to a readable one:
+      // "Enter level" should show that storey, not the roof or the underside of the slab.
+      arcCam.beta = Math.min(Math.max(arcCam.beta, 0.5), Math.PI / 2 - 0.02);
+    } else {
+      // Walk/Fly cameras have no orbit target to aim, and refusing outright made the floor
+      // buttons do nothing whenever the workspace was not in Orbit mode. Stand the camera on
+      // that storey at the model's centre instead; its heading is left untouched so the view
+      // does not spin.
+      camera.position.set(bounds.center.x, y + 1.7, bounds.center.z);
+    }
     setCurrentLevel(level);
     cutawayYRef.current = y;
     if (cutawayEnabled) applyCutaway(y);
