@@ -88,9 +88,10 @@ export class XRManager {
   // the freeze BabylonWorkspace applied after load (see refreezeMeshesAfterVR).
   private xrUnfrozenMeshes: Set<AbstractMesh> = new Set();
 
-  // AR manual placement/scale (mobile "tap to place near me, then resize" flow) -
-  // the model stays wherever the user last placed/scaled it for the rest of this XR
-  // session; re-entering AR (or a fresh page load) starts fresh.
+  // AR manual placement/scale (mobile "tap to place near me, then resize" flow) - the
+  // model stays wherever the user last placed/scaled it for the rest of this XR session;
+  // every session start re-frames it in front of the user again, and leaving AR puts it
+  // back where the workspace had it (see placementHomePose / restorePlacementAfterAR).
   private placementRoot: TransformNode | null = null;
   // Child of placementRoot whose local space is the model's original world space - the
   // model's meshes (and model-anchored overlays) live under this, while placementRoot
@@ -136,6 +137,11 @@ export class XRManager {
   // negative (mirrored) x back to positive, silently undoing the mirror. Kept separate so
   // scale and mirror compose instead of one clobbering the other - see applyPlacementScale().
   private placementMirrored: boolean = false;
+  // The transform placementRoot had when it was created: the model's authored position at
+  // full, unmirrored scale. Leaving AR puts the root back to exactly this pose, so the
+  // building returns to the spot the workspace opened it at instead of staying wherever the
+  // phone happened to be pointing during the session.
+  private placementHomePose: { position: Vector3; rotationQuaternion: Quaternion; scaling: Vector3 } | null = null;
   // "Dollhouse Mode" auto-spin - shows the placed miniature turning to face every side
   // without the viewer needing to physically walk around a real table (not always
   // practical one-handed on a phone). See toggleAutoRotate()/teardownARPlacement().
@@ -1528,6 +1534,14 @@ export class XRManager {
     placeable.forEach((m) => m.setParent(space));
     this.placementRoot = root;
     this.placementModelSpace = space;
+    // Captured while root.position is still the model's authored footprint centre and its
+    // scaling is untouched - this is the pose AR exit restores (see
+    // restorePlacementAfterAR).
+    this.placementHomePose = {
+      position: root.position.clone(),
+      rotationQuaternion: Quaternion.Identity(),
+      scaling: Vector3.One(),
+    };
     this.attachModelOverlays(space, false);
 
     // AR places the model at its real, authored size (1:1). AR in this app is for standing
@@ -2030,6 +2044,37 @@ export class XRManager {
     this.controllerHitTestControllerObserver = null;
   }
 
+  // Puts the model back where the workspace had it before AR took it over. Reported from
+  // a phone: exiting AR left the building standing somewhere else entirely, because the
+  // placement root kept the AR-session position (a couple of metres in front of wherever
+  // the phone was aimed) and its fitted session scale - neither of which means anything
+  // once the ordinary workspace camera comes back - so it had to be dragged back by hand
+  // through the gizmo, which is close to impossible on a phone.
+  //
+  // The root itself is kept alive (every model mesh and model-anchored overlay stays
+  // parented under it), only its transform is returned to the authored pose at 1:1; a later
+  // AR session re-frames the model anyway, so no placement is lost by doing this.
+  private restorePlacementAfterAR(): void {
+    const root = this.placementRoot;
+    const pose = this.placementHomePose;
+    if (!root || root.isDisposed() || !pose) return;
+    root.position.copyFrom(pose.position);
+    root.rotationQuaternion = pose.rotationQuaternion.clone();
+    root.scaling.copyFrom(pose.scaling);
+    // Keep the fields every other placement control drives in step with what was just
+    // applied, otherwise the next scale/rotate/nudge starts from the discarded AR numbers.
+    this.placementScale = 1;
+    this.placementMirrored = false;
+    // The next AR session starts unplaced again, so its first floor tap can put the model
+    // exactly where the user wants it (placementLocked otherwise carries over and swallows
+    // that first tap).
+    this.placementLocked = false;
+    root.computeWorldMatrix(true);
+    // Forced, so the desktop camera's framing/bounds and every model-anchored overlay read
+    // the restored world positions on the very next frame instead of a frame late.
+    this.getPlaceableMeshes().forEach((mesh) => mesh.computeWorldMatrix(true));
+  }
+
   private teardownARPlacement(): void {
     const session = this.xrExperience?.baseExperience?.sessionManager?.session;
     if (session && this.arSelectListener) {
@@ -2050,9 +2095,10 @@ export class XRManager {
       this.scene.onBeforeRenderObservable.remove(this.autoRotateObserver);
       this.autoRotateObserver = null;
     }
-    // Deliberately NOT disposing placementRoot or resetting placementScale here - if
-    // the user re-enters AR in the same session, their last placement/scale is kept
-    // rather than snapping back to the model's original authored position.
+    // placementRoot is deliberately NOT disposed: the model's meshes and every
+    // model-anchored overlay stay parented under it, so disposing it would break their
+    // transforms. It is put back to its authored pose by restorePlacementAfterAR, which is
+    // what keeps the building where the workspace expects it once the session has ended.
   }
 
   // Every manual control (scale/nudge/rotate/mirror) used to require a successful
@@ -2673,6 +2719,9 @@ export class XRManager {
     } catch (error) {
       console.error('Error cleaning up after XR exit:', error);
     } finally {
+      // Catches browsers/devices where the NOT_IN_XR state above never reaches us: the
+      // building must not be left at the AR placement pose once the session is over.
+      this.restorePlacementAfterAR();
       // Always reset these, regardless of whether anything above threw - a stale non-null
       // xrExperience is what actually breaks the NEXT enterVR()/enterAR() call.
       this.xrExperience = null;
@@ -2695,6 +2744,10 @@ export class XRManager {
     this.xrExperience.baseExperience.onStateChangedObservable.add((state) => {
       if (state === WebXRState.NOT_IN_XR) {
         this.restorePreXRQuality();
+        // A session can also end without exitXR() running (phone back gesture, browser tab
+        // switch, OS-level exit) - the building still has to go back to its authored spot
+        // rather than being left stranded at the AR placement.
+        if (this.currentSessionMode === 'immersive-ar') this.restorePlacementAfterAR();
       }
     });
 
