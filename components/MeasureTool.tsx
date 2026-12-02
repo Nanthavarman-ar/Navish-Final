@@ -50,6 +50,52 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
   const currentPointsRef = useRef<MeasurementPoint[]>([]);
   currentPointsRef.current = currentPoints;
 
+  // The distance chip in the 3D view used to be a SQUARE plane carrying a 4:1
+  // texture (256x64) that was almost entirely black fill with 28px olive text, so
+  // on screen it read as a solid black block sitting on the model - the unit and
+  // number inside it were stretched and too small to make out. The plane now
+  // matches the texture's aspect, and the chip is drawn as a rounded dark plate
+  // with a big white value and a cyan rim, so the number is what you notice.
+  const LABEL_TEX_W = 512;
+  const LABEL_TEX_H = 128;
+  const drawDistanceLabel = (dt: DynamicTexture, text: string) => {
+    const ctx = dt.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.clearRect(0, 0, LABEL_TEX_W, LABEL_TEX_H);
+    const r = 26;
+    const w = LABEL_TEX_W - 8;
+    const h = LABEL_TEX_H - 8;
+    const x0 = 4;
+    const y0 = 4;
+    ctx.beginPath();
+    ctx.moveTo(x0 + r, y0);
+    ctx.lineTo(x0 + w - r, y0);
+    ctx.quadraticCurveTo(x0 + w, y0, x0 + w, y0 + r);
+    ctx.lineTo(x0 + w, y0 + h - r);
+    ctx.quadraticCurveTo(x0 + w, y0 + h, x0 + w - r, y0 + h);
+    ctx.lineTo(x0 + r, y0 + h);
+    ctx.quadraticCurveTo(x0, y0 + h, x0, y0 + h - r);
+    ctx.lineTo(x0, y0 + r);
+    ctx.quadraticCurveTo(x0, y0, x0 + r, y0);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(6, 12, 20, 0.94)';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.95)';
+    ctx.stroke();
+    // Shrink the font only if a long value (e.g. "12345.67 mm") would overflow.
+    let fontSize = 68;
+    do {
+      ctx.font = `bold ${fontSize}px Arial, Helvetica, sans-serif`;
+      if (ctx.measureText(text).width <= LABEL_TEX_W - 56) break;
+      fontSize -= 4;
+    } while (fontSize > 26);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, LABEL_TEX_W / 2, LABEL_TEX_H / 2 + 2);
+    dt.update();
+  };
+
   const getCanvasCoords = useCallback((e: { clientX: number; clientY: number }) => {
     const canvas = engine.getRenderingCanvas() as HTMLCanvasElement | null;
     if (!canvas) return { x: 0, y: 0 };
@@ -190,19 +236,7 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
       const mat = mesh.material as StandardMaterial;
       const dt = mat.diffuseTexture as DynamicTexture | undefined;
       if (!dt || typeof dt.getContext !== 'function') return;
-      const text = fmt(m.valueMeters);
-      const ctx = dt.getContext() as unknown as CanvasRenderingContext2D;
-      ctx.fillStyle = 'rgba(0,0,0,0.9)';
-      ctx.fillRect(0, 0, 256, 64);
-      ctx.font = 'bold 28px Arial';
-      ctx.strokeStyle = '#000';
-      ctx.lineWidth = 4;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.strokeText(text, 128, 32);
-      ctx.fillStyle = '#88aa88';
-      ctx.fillText(text, 128, 32);
-      dt.update();
+      drawDistanceLabel(dt, fmt(m.valueMeters));
     });
   }, [unit, measurements, scene]);
 
@@ -366,26 +400,25 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
     perp = perp.normalize();
     const offset = 0.2 + Math.min(0.4, dist * 0.15);
     const labelPos = mid.add(perp.scale(offset));
-    const size = Math.max(0.2, Math.min(1.2, dist * 0.25 + 0.2));
-    const plane = MeshBuilder.CreatePlane(`${id}_label`, { size }, scene);
+    // Height of the chip in scene units. It stays small for short spans (so a
+    // 20cm measurement isn't swamped by its own label) but never gets so small
+    // it can't be read from where the camera actually sits.
+    const labelHeight = Math.max(0.16, Math.min(0.7, dist * 0.18 + 0.14));
+    const labelWidth = labelHeight * (LABEL_TEX_W / LABEL_TEX_H);
+    const plane = MeshBuilder.CreatePlane(`${id}_label`, { width: labelWidth, height: labelHeight }, scene);
     plane.position = labelPos;
-    const dt = new DynamicTexture(`${id}_tex`, { width: 256, height: 64 }, scene, false);
+    const dt = new DynamicTexture(`${id}_tex`, { width: LABEL_TEX_W, height: LABEL_TEX_H }, scene, false);
     dt.hasAlpha = true;
-    const ctx = dt.getContext() as unknown as CanvasRenderingContext2D;
-    ctx.fillStyle = 'rgba(0,0,0,0.92)';
-    ctx.fillRect(0, 0, 256, 64);
-    ctx.font = 'bold 28px Arial';
-    ctx.strokeStyle = '#000';
-    ctx.lineWidth = 4;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.strokeText(text, 128, 32);
-    ctx.fillStyle = '#88aa88';
-    ctx.fillText(text, 128, 32);
-    dt.update();
+    drawDistanceLabel(dt, text);
     const mat = new StandardMaterial(`${id}_labelMat`, scene);
     mat.diffuseTexture = dt;
-    mat.emissiveColor = new Color3(0, 0, 0);
+    // Unlit: a lit material could render the chip dark depending on the scene's
+    // lighting, which is exactly how it used to disappear into the model.
+    mat.emissiveTexture = dt;
+    mat.emissiveColor = new Color3(1, 1, 1);
+    mat.diffuseColor = new Color3(0, 0, 0);
+    mat.specularColor = new Color3(0, 0, 0);
+    mat.disableLighting = true;
     mat.backFaceCulling = false;
     mat.wireframe = false;
     mat.depthFunction = Engine.ALWAYS;
@@ -666,11 +699,11 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
     a.click();
   };
   return (
-    <div className="flex flex-col gap-3 text-slate-100">
+    <div className="nz-measure">
       {/* Mode + unit */}
-      <div className="grid grid-cols-2 gap-2">
-        <label className="flex min-w-0 flex-col gap-1">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">Measure</span>
+      <div className="nz-measure-grid">
+        <label className="nz-measure-col">
+          <span className="nz-measure-label">Measure</span>
           <select
             id="measurement-type"
             value={measurementMode}
@@ -678,7 +711,7 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
               setMeasurementMode(e.target.value as any);
               clearAllMeasurements();
             }}
-            className="h-9 w-full rounded-lg border border-white/10 bg-white/5 px-2 text-xs text-slate-100 outline-none transition-colors focus:border-[#38bdf8]/60 [&>option]:bg-[#0f1724] [&>option]:text-slate-100"
+            className="nz-measure-field"
           >
             <option value="distance">Distance</option>
             <option value="area">Area</option>
@@ -692,13 +725,13 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
           </select>
         </label>
 
-        <label className="flex min-w-0 flex-col gap-1">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">Unit</span>
+        <label className="nz-measure-col">
+          <span className="nz-measure-label">Unit</span>
           <select
             id="unit-select"
             value={unit}
             onChange={(e) => setUnit(e.target.value as any)}
-            className="h-9 w-full rounded-lg border border-white/10 bg-white/5 px-2 text-xs text-slate-100 outline-none transition-colors focus:border-[#38bdf8]/60 [&>option]:bg-[#0f1724] [&>option]:text-slate-100"
+            className="nz-measure-field"
           >
             <option value="meters">Meters (m)</option>
             <option value="mm">Millimeters (mm)</option>
@@ -709,31 +742,27 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
       </div>
 
       {/* Snapping + scene scale */}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="nz-measure-grid">
         <button
           type="button"
           onClick={() => setAutoSnap(!autoSnap)}
           aria-pressed={autoSnap}
-          className={`flex h-9 items-center justify-between gap-2 rounded-lg border px-2.5 text-xs transition-colors ${
-            autoSnap
-              ? 'border-[#38bdf8]/50 bg-[#38bdf8]/15 text-[#dff3ff]'
-              : 'border-white/10 bg-white/5 text-slate-400 hover:text-slate-200'
-          }`}
+          className={`nz-measure-toggle ${autoSnap ? 'is-on' : ''}`}
           title="Snap picked points to mesh vertices"
         >
           <span className="truncate">Snap</span>
-          <span className={`h-4 w-7 shrink-0 rounded-full p-0.5 transition-colors ${autoSnap ? 'bg-[#38bdf8]' : 'bg-white/20'}`}>
+          <span className={`h-4 w-7 shrink-0 rounded-full p-0.5 transition-colors ${autoSnap ? 'bg-[#38bdf8]' : 'bg-white/25'}`}>
             <span className={`block h-3 w-3 rounded-full bg-white transition-transform ${autoSnap ? 'translate-x-3' : ''}`} />
           </span>
         </button>
 
-        <label className="flex min-w-0 flex-col gap-1">
+        <label className="nz-measure-col">
           <span className="sr-only">Scene scale</span>
           <select
             id="scale-select"
             value={sceneScale}
             onChange={(e) => setSceneScale(parseFloat(e.target.value))}
-            className="h-9 w-full rounded-lg border border-white/10 bg-white/5 px-2 text-xs text-slate-100 outline-none transition-colors focus:border-[#38bdf8]/60 [&>option]:bg-[#0f1724] [&>option]:text-slate-100"
+            className="nz-measure-field"
             title="How large one scene unit is"
           >
             <option value={1}>1 unit = 1 m</option>
@@ -749,14 +778,14 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
           type="button"
           onClick={() => completeMeasurement(currentPoints)}
           disabled={!isMeasuring || currentPoints.length < getMinPointsForMode(measurementMode)}
-          className="h-9 flex-1 rounded-lg bg-[#38bdf8] text-[11px] font-semibold uppercase tracking-[0.08em] text-[#06121d] transition-colors hover:bg-[#7dd3fc] disabled:cursor-not-allowed disabled:border disabled:border-white/10 disabled:bg-white/5 disabled:text-slate-500"
+          className="nz-measure-btn nz-measure-btn--primary nz-measure-btn--grow"
         >
           Complete
         </button>
         <button
           type="button"
           onClick={clearAllMeasurements}
-          className="h-9 rounded-lg border border-white/12 bg-white/5 px-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-300 transition-colors hover:border-red-400/50 hover:text-red-200"
+          className="nz-measure-btn nz-measure-btn--danger"
         >
           Clear all
         </button>
@@ -766,7 +795,7 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
         <button
           type="button"
           onClick={exportMeasurements}
-          className="h-9 w-full rounded-lg border border-white/10 bg-white/5 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          className="nz-measure-btn"
         >
           Export measurements
         </button>
@@ -774,39 +803,33 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
 
       {/* Live readout while dragging a second point */}
       {livePreview && (
-        <div className="rounded-xl border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-3 py-2 font-mono text-lg font-semibold tracking-wide text-[#bae6fd]">
+        <div className="nz-measure-live">
           {livePreview}
         </div>
       )}
 
       {hoverInfo && (
-        <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs">
-          <div className="truncate font-semibold text-[#bae6fd]">{hoverInfo.name}</div>
-          <div className="text-slate-400">{hoverInfo.position}</div>
-          {hoverInfo.snapType && <div className="mt-0.5 text-amber-300">Snap: {hoverInfo.snapType}</div>}
+        <div className="nz-measure-hover">
+          <div className="nz-measure-hover-name">{hoverInfo.name}</div>
+          <div className="nz-measure-hover-pos">{hoverInfo.position}</div>
+          {hoverInfo.snapType && <div className="nz-measure-hover-snap">Snapped to {hoverInfo.snapType.toLowerCase()}</div>}
         </div>
       )}
 
       {/* Status chips */}
-      <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold uppercase tracking-[0.06em]">
-        <span
-          className={`rounded-full border px-2 py-0.5 ${
-            isActive
-              ? 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300'
-              : 'border-white/10 bg-white/5 text-slate-400'
-          }`}
-        >
+      <div className="nz-measure-chips">
+        <span className={`nz-measure-chip ${isActive ? 'is-on' : ''}`}>
           {isActive ? 'Active' : 'Inactive'}
         </span>
-        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-slate-400">{measurementMode}</span>
-        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-slate-400">
+        <span className="nz-measure-chip">{measurementMode}</span>
+        <span className="nz-measure-chip">
           {currentPoints.length} point{currentPoints.length === 1 ? '' : 's'}
         </span>
       </div>
 
       {/* Instructions */}
-      <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-300">
-        <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">How to measure</div>
+      <div className="nz-measure-note">
+        <div className="nz-measure-note-title">How to measure</div>
         {measurementMode === 'distance' && <div>Click two points to measure the distance.</div>}
         {measurementMode === 'area' && <div>Click around the outline, then Complete to get the area.</div>}
         {measurementMode === 'angle' && <div>Click three points - the angle is read at the middle one.</div>}
@@ -817,34 +840,31 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
           <div>Click the center, then a point on the edge.</div>
         )}
         {measurementMode === 'volume' && <div>Click 8 corners, then Complete to get the volume.</div>}
-        {currentPoints.length > 0 && <div className="mt-1 text-amber-300">Press Esc to undo the last point.</div>}
+        {currentPoints.length > 0 && <div className="nz-measure-note-warn">Press Esc to undo the last point.</div>}
       </div>
 
       {/* Results */}
-      <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-white/10">
+      <div className="nz-measure-list">
         {measurements.length === 0 ? (
-          <div className="px-3 py-6 text-center text-xs text-slate-500">
+          <div className="nz-measure-empty">
             No measurements yet - click two points in the scene.
           </div>
         ) : (
           measurements.map((measurement) => (
-            <div
-              key={measurement.id}
-              className="flex items-center gap-3 border-b border-white/[0.06] px-3 py-2 text-xs last:border-0"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
+            <div key={measurement.id} className="nz-measure-row">
+              <div className="nz-measure-row-main">
+                <div className="nz-measure-row-type">
                   {measurement.type}
                 </div>
-                <div className="font-mono text-sm font-semibold text-[#bae6fd]" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                <div className="nz-measure-row-value">
                   {formatValue(measurement)}
                 </div>
-                <div className="text-[10px] text-slate-500">{measurement.points.length} points</div>
+                <div className="nz-measure-row-sub">{measurement.points.length} points</div>
               </div>
               <button
                 type="button"
                 onClick={() => deleteMeasurement(measurement.id)}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 text-slate-400 transition-colors hover:border-red-400/50 hover:text-red-300"
+                className="nz-measure-del"
                 aria-label={`Delete ${measurement.type} measurement`}
               >
                 ×
@@ -856,15 +876,15 @@ const MeasureTool: React.FC<MeasureToolProps> = ({
 
       {/* Totals */}
       {measurements.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 text-[10px] uppercase tracking-[0.06em] text-slate-400">
-          <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-slate-300">
+        <div className="nz-measure-totals">
+          <span className="nz-measure-chip is-count">
             {measurements.length} total
           </span>
           {(['distance', 'area', 'angle', 'length', 'breadth', 'depth', 'volume', 'circumference', 'radius'] as const)
             .map((type) => ({ type, count: measurements.filter((m) => m.type === type).length }))
             .filter((entry) => entry.count > 0)
             .map(({ type, count }) => (
-              <span key={type} className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5">
+              <span key={type} className="nz-measure-chip">
                 {type} {count}
               </span>
             ))}
