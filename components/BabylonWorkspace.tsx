@@ -4,6 +4,9 @@ import { AnimatePresence } from 'framer-motion';
 import { useSearchParams } from 'react-router-dom';
 import './BabylonWorkspace.css';
 import './BabylonWorkspace/glassWorkspace.css';
+// Loaded after glassWorkspace.css on purpose: it re-opens the baked-opacity rules for the
+// units panel and floor picker so they read as glass instead of flat slabs.
+import './BabylonWorkspace/glassFloors.css';
 
 // Core Babylon.js imports only (minimal for initial load)
 import { Engine, Scene, ArcRotateCamera, FreeCamera, UniversalCamera, HemisphericLight, DirectionalLight, PointLight, Vector3, Vector2, Quaternion, Color3, Color4, Mesh, AbstractMesh, StandardMaterial, DefaultRenderingPipeline, SSAO2RenderingPipeline, SSRRenderingPipeline, TAARenderingPipeline, IblShadowsRenderPipeline, HighlightLayer, PBRMaterial, Material, ImageProcessingConfiguration, ColorCurves, PointerInfo, PickingInfo, Camera, PointerEventTypes, ParticleSystem, MeshBuilder, Texture, GizmoManager, GizmoAnchorPoint, ShadowGenerator, CascadedShadowGenerator, Ray, Axis, BoundingBoxRenderer, FSR1RenderingPipeline, GIRSMManager, GIRSM, ReflectiveShadowMap, ReflectionProbe, RenderTargetTexture } from '@babylonjs/core';
@@ -36,7 +39,7 @@ import UnitsPanel from './BabylonWorkspace/UnitsPanel';
 import FloorSelector from './BabylonWorkspace/FloorSelector';
 import { GuidedTour, shouldAutoStartTour } from './BabylonWorkspace/GuidedTour';
 import type { UnitInfo } from './BabylonWorkspace/unitsData';
-import { sortedFloors, useUnitsConfig } from './BabylonWorkspace/unitsConfig';
+import { sortedFloors, unitsOnFloor, useUnitsConfig } from './BabylonWorkspace/unitsConfig';
 
 // Interfaces
 import * as AnimationInterfaces from './interfaces/AnimationInterfaces';
@@ -1967,7 +1970,13 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     const minLevel = Math.min(...levels);
     const maxLevel = Math.max(...levels);
     const t = minLevel === maxLevel ? 0.5 : (level - minLevel) / (maxLevel - minLevel);
-    const y = bounds.minY + (bounds.maxY - bounds.minY) * (0.18 + 0.64 * t);
+    // An admin-set height wins over the estimate: that is what makes "Enter level 3" land on
+    // the real third storey (and the cutaway slice the right slab) instead of guessing from
+    // the model's total height, which is wrong on any building with uneven floors.
+    const configured = floors.find((f) => f.level === level)?.height;
+    const y = typeof configured === 'number' && Number.isFinite(configured)
+      ? configured
+      : bounds.minY + (bounds.maxY - bounds.minY) * (0.18 + 0.64 * t);
     arcCam.setTarget(new Vector3(bounds.center.x, y, bounds.center.z));
     arcCam.radius = Math.max(bounds.size * 1.05, 2);
     // Stay on whichever side the user is already looking from (jumping them to another
@@ -1980,6 +1989,15 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     const floorName = floors.find((f) => f.level === level)?.name;
     showToast.success(`Level ${level}`, floorName || 'Entered floor');
   }, [applyCutaway, cutawayEnabled, getModelBounds, unitsConfig]);
+
+  // Height the admin editor's "Use view" captures for a floor: whatever the orbit camera
+  // is currently looking at. Standing over / looking at a storey and pressing it is far
+  // more reliable than asking anyone to type a world Y coordinate by hand.
+  const getCameraTargetY = React.useCallback((): number | null => {
+    const camera = cameraRef.current;
+    if (!camera || !(camera as any).target) return null;
+    return Math.round((camera as ArcRotateCamera).target.y * 100) / 100;
+  }, []);
 
   const handleCutawayChange = React.useCallback((next: boolean) => {
     setCutawayEnabled(next);
@@ -6286,6 +6304,9 @@ const getCategoryDescription = (categoryName: string): string => {
               isAdmin={isAdmin}
               syncStatus={unitsSyncStatus}
               syncError={unitsSyncError}
+              currentLevel={currentLevel}
+              onFloorSelect={enterLevel}
+              getCameraTargetY={getCameraTargetY}
             />
             {/* Floor picker only exists once the admin has published floors. */}
             <FloorSelector
@@ -6294,6 +6315,7 @@ const getCategoryDescription = (categoryName: string): string => {
               onEnter={enterLevel}
               cutaway={cutawayEnabled}
               onCutawayChange={handleCutawayChange}
+              unitCountFor={(level) => unitsOnFloor(unitsConfig, level).length}
             />
             {/* Camera dock: the three view actions plus the measure tape, in one labelled
                 bar. They used to be three unstyled buttons in a pill, so the labels ran

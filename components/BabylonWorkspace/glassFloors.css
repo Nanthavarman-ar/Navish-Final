@@ -1,0 +1,112 @@
+/* ---------------------------------------------------------------------------
+   Units & Offers + "Choose your floor" - glass surface, readable captions
+   ---------------------------------------------------------------------------
+   Both panels already carried the glass recipe, but the black-first-paint fix
+   later in glassWorkspace.css bakes them at 0.97-0.99 opacity, which is what
+   makes them read as flat navy slabs rather than glass next to the rest of the
+   workspace. The blur stays off (it is what painted the black frames); the
+   surface itself is made genuinely translucent instead, with a lit top edge and
+   a cyan-tinted rim, and the small caps captions are lifted off 40-45% white -
+   the same legibility pass the measure tape and fixtures panels got.
+   These rules live in their own file so they always load after the bake.
+--------------------------------------------------------------------------- */
+
+.nz-ws .nz-units-panel,
+.nz-ws .nz-floor-card {
+  background:
+    linear-gradient(180deg, rgba(30, 42, 62, 0.86) 0%, rgba(12, 18, 29, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 26px 60px -22px rgba(0, 0, 0, 0.8),
+    0 0 0 1px rgba(56, 189, 248, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Inner cards (units, floors, the selected-unit footer) sit a step lighter than
+   the panel so the panel's own translucency reads through around them. */
+.nz-ws .nz-units-panel .nz-unit-card,
+.nz-ws .nz-floor-card .nz-floor-row {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+.nz-ws .nz-units-detail {
+  background: rgba(255, 255, 255, 0.035);
+  border-top-color: rgba(255, 255, 255, 0.12);
+}
+
+/* Captions: 40-45% white on a translucent panel is the least readable text in
+   the workspace on a phone. */
+.nz-ws .nz-units-panel .text-white\/30,
+.nz-ws .nz-units-panel .text-white\/40,
+.nz-ws .nz-floor-card .text-white\/45,
+.nz-ws .nz-floor-card .text-white\/60 {
+  color: rgba(232, 238, 247, 0.66) !important;
+}
+.nz-ws .nz-units-panel .text-white\/45,
+.nz-ws .nz-floor-card .text-white\/60 {
+  color: rgba(232, 238, 247, 0.74) !important;
+}
+.nz-ws .nz-units-panel .text-white\/55,
+.nz-ws .nz-units-panel .text-white\/60 {
+  color: rgba(232, 238, 247, 0.8) !important;
+}
+.nz-ws .nz-units-panel .text-white\/85 {
+  color: rgba(244, 249, 255, 0.94) !important;
+}
+
+/* Per-floor caption in the picker: a custom floor name, or how many units sit
+   on that floor. */
+.nz-ws .nz-floor-row-meta {
+  flex: 0 0 auto;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(232, 238, 247, 0.68);
+}
+.nz-ws .nz-floor-row.is-active .nz-floor-row-meta { color: #bfe9ff; }
+
+/* Floor height editor (admin Floors list) */
+.nz-ws .nz-floor-editor-label {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(232, 238, 247, 0.6);
+}
+
+.nz-ws .nz-floor-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+  color: #cfe3f7;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.nz-ws .nz-floor-pick:hover {
+  color: #fff;
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.nz-ws .nz-floor-editor-hint {
+  margin-left: auto;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(232, 238, 247, 0.45);
+}

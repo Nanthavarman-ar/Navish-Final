@@ -43,6 +43,15 @@ export interface FloorConfig {
   level: number;
   /** Exact label the admin typed (e.g. "Ground floor", "Sky residences"). */
   name: string;
+  /**
+   * World Y (metres) of this floor's own slab, captured by the admin from the camera. When
+   * set, entering the level frames this exact height and the cutaway slices here - without
+   * it the floor picker can only guess a storey from the model's total height, which is
+   * wrong on any building whose floors are not evenly spaced (and on one merged mesh it
+   * put the cut plane through a random slab, which read as the floor controls being
+   * disconnected from the building).
+   */
+  height?: number;
 }
 
 // --- INR formatting -------------------------------------------------------

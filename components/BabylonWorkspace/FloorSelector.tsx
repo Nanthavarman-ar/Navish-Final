@@ -12,6 +12,8 @@ interface FloorSelectorProps {
   /** Whether everything above the chosen level is hidden (roof-off / dollhouse). */
   cutaway: boolean;
   onCutawayChange: (cutaway: boolean) => void;
+  /** How many units this floor has - shown per row so the picker is tied to the inventory. */
+  unitCountFor?: (level: number) => number;
 }
 
 /**
@@ -28,6 +30,7 @@ const FloorSelector: React.FC<FloorSelectorProps> = ({
   onEnter,
   cutaway,
   onCutawayChange,
+  unitCountFor,
 }) => {
   const sorted = React.useMemo(() => [...floors].sort((a, b) => a.level - b.level), [floors]);
   const [open, setOpen] = React.useState(false);
@@ -72,24 +75,32 @@ const FloorSelector: React.FC<FloorSelectorProps> = ({
             </header>
 
             <div className="max-h-[38vh] overflow-y-auto px-3 pb-2 space-y-1.5">
-              {sorted.map((f) => (
-                <button
-                  key={f.level}
-                  type="button"
-                  onClick={() => setPending(f.level)}
-                  aria-pressed={active === f.level}
-                  className={`nz-floor-row w-full rounded-xl px-3 py-2 text-left transition-colors ${
-                    active === f.level ? 'is-active' : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[13px] font-semibold text-white">Level {f.level}</span>
-                    <span className="text-[10px] uppercase tracking-wider text-white/45">
-                      {f.name || 'Unnamed floor'}
-                    </span>
-                  </div>
-                </button>
-              ))}
+              {sorted.map((f) => {
+                // The auto-generated "Level N" name just repeated the row's own title, which
+                // made this list look like placeholder text with no link to the project. A
+                // real name is shown as-is; otherwise the row shows how many units sit there,
+                // which ties the floor picker to the inventory panel beside it.
+                const customName = f.name && !/^level\s*\d+$/i.test(f.name.trim()) ? f.name : null;
+                const count = unitCountFor ? unitCountFor(f.level) : 0;
+                return (
+                  <button
+                    key={f.level}
+                    type="button"
+                    onClick={() => setPending(f.level)}
+                    aria-pressed={active === f.level}
+                    className={`nz-floor-row w-full rounded-xl px-3 py-2 text-left transition-colors ${
+                      active === f.level ? 'is-active' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-white">Level {f.level}</span>
+                      <span className="nz-floor-row-meta">
+                        {customName ?? `${count} unit${count === 1 ? '' : 's'}`}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="px-3 pb-3">

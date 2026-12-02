@@ -2,7 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Building2, ChevronRight, Compass, Layers, Mail, Phone, Ruler, X,
-  Plus, Trash2, Settings2, Check, PackageOpen,
+  Plus, Trash2, Settings2, Check, PackageOpen, Crosshair,
 } from 'lucide-react';
 import {
   CONTACT_EMAIL, autoFocus, enquiryMailto, formatPrice, formatPriceFull,
@@ -22,6 +22,16 @@ interface UnitsPanelProps {
   /** Where the inventory came from / whether the last publish landed. */
   syncStatus?: UnitsSyncStatus;
   syncError?: string | null;
+  /**
+   * The level the workspace camera / "Choose your floor" picker is on. Both used to keep
+   * their own floor state, so entering Level 3 there left this panel showing L1's units and
+   * the two controls read as unrelated (reported as "ethu connect illatha maarium irukku").
+   */
+  currentLevel?: number | null;
+  /** A floor tab also moves the camera and cutaway to that level. */
+  onFloorSelect?: (level: number) => void;
+  /** Current camera target Y - what the editor's "Use view" button captures as a floor height. */
+  getCameraTargetY?: () => number | null;
 }
 
 const STATUS_STYLE: Record<UnitInfo['status'], string> = {
@@ -46,6 +56,7 @@ const newId = () => `u_${Math.random().toString(36).slice(2, 9)}`;
  */
 const UnitsPanel: React.FC<UnitsPanelProps> = ({
   config, onChange, selected, onSelect, open, setOpen, isAdmin = false, syncStatus, syncError,
+  currentLevel = null, onFloorSelect, getCameraTargetY,
 }) => {
   const floors = React.useMemo(() => sortedFloors(config), [config]);
   const [floor, setFloor] = React.useState<number | null>(() => selected?.floor ?? floors[0]?.level ?? null);
@@ -60,6 +71,12 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
   React.useEffect(() => {
     if (selected) setFloor(selected.floor);
   }, [selected]);
+
+  // Follow the workspace's own level so this panel and the floor picker always show the
+  // same storey (see the currentLevel prop comment).
+  React.useEffect(() => {
+    if (typeof currentLevel === 'number') setFloor(currentLevel);
+  }, [currentLevel]);
 
   const list = floor === null ? [] : unitsOnFloor(config, floor);
   const available = config.units.filter((u) => u.status === 'available').length;
@@ -183,6 +200,10 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                   {floors.length === 0 && (
                     <p className="px-1 text-[11px] text-white/40">No floors yet.</p>
                   )}
+                  <p className="px-1 pb-1.5 text-[10.5px] leading-snug text-white/40">
+                    Fly the camera to a storey, then tap <span className="text-cyan-300">Use view</span> so its
+                    floor height matches the building - the cutaway and &quot;Enter level&quot; use it.
+                  </p>
                   <div className="space-y-1.5">
                     {/* Keyed by the floor's position in the stored array, not by its level
                         number: keying by level remounted the row the instant the number
@@ -190,46 +211,90 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                         number look impossible (typing "2" then "3" ended up as "2", and
                         the row jumped places). */}
                     {config.floors.map((f, index) => (
-                      <div key={index} className="nz-unit-card flex items-center gap-1.5 rounded-lg px-2 py-1.5">
-                        <input
-                          type="number"
-                          value={f.level}
-                          onChange={(e) => {
-                            const next = Number(e.target.value);
-                            if (!Number.isFinite(next)) return;
-                            onChange({
+                      <div key={index} className="nz-unit-card rounded-lg px-2 py-1.5 space-y-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            value={f.level}
+                            onChange={(e) => {
+                              const next = Number(e.target.value);
+                              if (!Number.isFinite(next)) return;
+                              onChange({
+                                ...config,
+                                floors: config.floors.map((x, i) => (i === index ? { ...x, level: next } : x)),
+                                units: config.units.map((u) => (u.floor === f.level ? { ...u, floor: next } : u)),
+                              });
+                              if (floor === f.level) setFloor(next);
+                            }}
+                            className="nz-input w-14"
+                            aria-label={`Level number for ${f.name || 'floor'}`}
+                          />
+                          <input
+                            type="text"
+                            value={f.name}
+                            onChange={(e) => onChange({
                               ...config,
-                              floors: config.floors.map((x, i) => (i === index ? { ...x, level: next } : x)),
-                              units: config.units.map((u) => (u.floor === f.level ? { ...u, floor: next } : u)),
-                            });
-                            if (floor === f.level) setFloor(next);
-                          }}
-                          className="nz-input w-14"
-                          aria-label={`Level number for ${f.name || 'floor'}`}
-                        />
-                        <input
-                          type="text"
-                          value={f.name}
-                          onChange={(e) => onChange({
-                            ...config,
-                            floors: config.floors.map((x, i) => (i === index ? { ...x, name: e.target.value } : x)),
-                          })}
-                          placeholder="Floor name"
-                          className="nz-input flex-1 min-w-0"
-                          aria-label={`Name for level ${f.level}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => onChange({
-                            ...config,
-                            floors: config.floors.filter((_, i) => i !== index),
-                            units: config.units.filter((u) => u.floor !== f.level),
-                          })}
-                          className="p-1 text-white/40 hover:text-red-300"
-                          aria-label={`Delete level ${f.level}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                              floors: config.floors.map((x, i) => (i === index ? { ...x, name: e.target.value } : x)),
+                            })}
+                            placeholder="Floor name"
+                            className="nz-input flex-1 min-w-0"
+                            aria-label={`Name for level ${f.level}`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onChange({
+                              ...config,
+                              floors: config.floors.filter((_, i) => i !== index),
+                              units: config.units.filter((u) => u.floor !== f.level),
+                            })}
+                            className="p-1 text-white/40 hover:text-red-300"
+                            aria-label={`Delete level ${f.level}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {/* The floor's real slab height. Typing one is possible, but "Use view"
+                            is the workflow that actually connects the floor to the building: fly
+                            to that storey, press it, and "Enter level" + the cutaway then use
+                            exactly that plane. */}
+                        <div className="flex items-center gap-1.5">
+                          <span className="nz-floor-editor-label">Height</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            value={f.height ?? ''}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              const next = raw === '' ? undefined : Number(raw);
+                              if (next !== undefined && !Number.isFinite(next)) return;
+                              onChange({
+                                ...config,
+                                floors: config.floors.map((x, i) => (i === index ? { ...x, height: next } : x)),
+                              });
+                            }}
+                            placeholder="auto"
+                            className="nz-input w-16"
+                            aria-label={`Height in metres for level ${f.level}`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const y = getCameraTargetY?.();
+                              if (y === null || y === undefined) return;
+                              onChange({
+                                ...config,
+                                floors: config.floors.map((x, i) => (i === index ? { ...x, height: y } : x)),
+                              });
+                              onFloorSelect?.(f.level);
+                            }}
+                            className="nz-floor-pick"
+                            title="Use the height the camera is looking at (fly to this storey first)"
+                          >
+                            <Crosshair className="w-3 h-3" />
+                            Use view
+                          </button>
+                          <span className="nz-floor-editor-hint">{f.height === undefined ? 'estimated' : 'set'}</span>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -342,7 +407,7 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                       type="button"
                       role="tab"
                       aria-selected={floor === f.level}
-                      onClick={() => setFloor(f.level)}
+                      onClick={() => { setFloor(f.level); onFloorSelect?.(f.level); }}
                       className={`nz-units-tab flex-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors ${
                         floor === f.level ? 'is-active text-white' : 'text-white/55 hover:text-white/85'
                       }`}

@@ -57,7 +57,9 @@ export function sanitiseUnitsConfig(raw: unknown): UnitsConfig | null {
 
   const floors: FloorConfig[] = candidate.floors
     .filter((f): f is FloorConfig => !!f && isFiniteNumber(f.level) && typeof f.name === 'string')
-    .map((f) => ({ level: f.level, name: f.name }));
+    .map((f) => (isFiniteNumber((f as { height?: unknown }).height)
+      ? { level: f.level, name: f.name, height: (f as { height: number }).height }
+      : { level: f.level, name: f.name }));
 
   const validLevels = new Set(floors.map((f) => f.level));
   const units: UnitInfo[] = candidate.units
