@@ -2107,13 +2107,23 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     showToast.success(`Level ${level}`, floorName || 'Entered floor');
   }, [applyCutaway, cutawayEnabled, getModelBounds, unitsConfig]);
 
-  // Height the admin editor's "Use view" captures for a floor: whatever the orbit camera
-  // is currently looking at. Standing over / looking at a storey and pressing it is far
-  // more reliable than asking anyone to type a world Y coordinate by hand.
+  // Height the admin editor's "Use view" captures for a floor: whatever the camera is
+  // currently on. Standing over / looking at a storey and pressing it is far more reliable
+  // than asking anyone to type a world Y coordinate by hand.
   const getCameraTargetY = React.useCallback((): number | null => {
     const camera = cameraRef.current;
-    if (!camera || !(camera as any).target) return null;
-    return Math.round((camera as ArcRotateCamera).target.y * 100) / 100;
+    if (!camera) return null;
+    // Orbit/Dollhouse aim at a target, which is the storey being looked at.
+    const target = (camera as Partial<ArcRotateCamera>).target;
+    if (target && Number.isFinite(target.y)) return Math.round(target.y * 100) / 100;
+    // Walk and Fly cameras have no orbit target at all. Reading only `target` made "Use
+    // view" do nothing in exactly the two modes the panel's own hint tells you to use
+    // ("Fly the camera to a storey, then tap Use view") - the height stayed on "auto" and
+    // no level was entered, reported as "set panna view ku poga maatinguthu". The storey
+    // you are on is under your feet: eye height is 1.7 m above the floor plane.
+    const position = (camera as unknown as { globalPosition?: Vector3 }).globalPosition ?? camera.position;
+    if (!position || !Number.isFinite(position.y)) return null;
+    return Math.round((position.y - 1.7) * 100) / 100;
   }, []);
 
   const handleCutawayChange = React.useCallback((next: boolean) => {

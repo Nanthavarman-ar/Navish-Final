@@ -44,12 +44,27 @@ export async function fetchPanorama(modelId: string, id: string, signal?: AbortS
   return view && Array.isArray(view.faces) && view.faces.length === 6 ? view : null;
 }
 
-export async function publishPanorama(modelId: string, view: PanoramaView): Promise<void> {
+/** A publish that failed in a way a smaller payload could fix (the server said 413). */
+export class PanoramaTooLargeError extends Error {
+  constructor(message: string, readonly bytes: number) {
+    super(message);
+    this.name = 'PanoramaTooLargeError';
+  }
+}
+
+export interface PublishPanoramaResult {
+  /** Size of the publish request body in bytes, logged so a failure is never a guess. */
+  bytes: number;
+}
+
+export async function publishPanorama(modelId: string, view: PanoramaView): Promise<PublishPanoramaResult> {
   const headers = await authHeaders();
+  const payload = JSON.stringify({ modelId, view });
+  const bytes = payload.length;
   const response = await fetch(`${functionsBaseUrl}/api/admin/panorama`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ modelId, view }),
+    body: payload,
   });
   if (!response.ok) {
     let detail = '';
@@ -59,8 +74,29 @@ export async function publishPanorama(modelId: string, view: PanoramaView): Prom
     } catch {
       // not JSON - the status is enough
     }
-    throw new Error(detail || `Save failed (${response.status})`);
+    const message = `${detail || `Save failed (${response.status})`} [HTTP ${response.status}, ${Math.round(bytes / 1024)} KB]`;
+    if (response.status === 413 || /too large|too big|payload/i.test(detail)) {
+      throw new PanoramaTooLargeError(message, bytes);
+    }
+    throw new Error(message);
   }
+  return { bytes };
+}
+
+/**
+ * Confirms a viewpoint is actually readable back from the server. Publishing used to be
+ * treated as done the moment the PUT returned, which is why a view that never landed could
+ * still report success - this reads the same view the client link will read.
+ */
+export async function verifyPanoramaSaved(modelId: string, id: string): Promise<boolean> {
+  const response = await fetch(
+    `${functionsBaseUrl}/public/panorama?model=${encodeURIComponent(modelId)}&id=${encodeURIComponent(id)}`,
+    { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' } },
+  );
+  if (!response.ok) return false;
+  const json = await response.json().catch(() => null);
+  const view = json?.view as PanoramaView | undefined;
+  return Boolean(view && Array.isArray(view.faces) && view.faces.length === 6);
 }
 
 export async function deletePanorama(modelId: string, id: string): Promise<void> {

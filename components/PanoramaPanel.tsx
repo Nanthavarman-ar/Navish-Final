@@ -5,8 +5,22 @@ import { Button } from './ui/button';
 import { showToast } from './utils/toast';
 import { usePanelStack } from '../hooks/usePanelStack';
 import PanoramaViewer from './PanoramaViewer';
-import { capturePanorama, type PanoramaView, type PanoramaViewMeta } from './utils/panorama';
-import { deletePanorama, fetchPanorama, listPanoramas, publishPanorama } from './BabylonWorkspace/panoramaRemote';
+import {
+  capturePanorama,
+  compressFaces,
+  faceSizesKb,
+  PANORAMA_FACE_TIGHT_CHARS,
+  type PanoramaView,
+  type PanoramaViewMeta,
+} from './utils/panorama';
+import {
+  deletePanorama,
+  fetchPanorama,
+  listPanoramas,
+  publishPanorama,
+  PanoramaTooLargeError,
+  verifyPanoramaSaved,
+} from './BabylonWorkspace/panoramaRemote';
 
 interface PanoramaPanelProps {
   engine: Engine | null;
@@ -69,20 +83,61 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
       setName('');
       setActive(view);
       if (isAdmin && hasModel) {
+        // Every stage of the save is logged with the numbers that decide it (model, body
+        // size, face sizes, HTTP status), because "capture happens but no viewpoint is
+        // listed" gave nothing to go on.
+        console.info('[panorama] publish', {
+          modelId,
+          id: view.id,
+          bodyKb: Math.round(JSON.stringify({ modelId, view }).length / 1024),
+          faceKb: faceSizesKb(view.faces),
+        });
+        let toPublish = view;
         try {
-          // The six faces travel as data URLs, so the body is large enough that a failure is
-          // worth being able to see in the console rather than guessing at.
-          console.info(`[panorama] publishing ${view.id}: ${Math.round(JSON.stringify({ modelId, view }).length / 1024)} KB`);
-          await publishPanorama(modelId, view);
-          // Re-read the server's list rather than just appending locally: the optimistic
-          // append used to hide a save that never landed behind a row that vanished on reopen
-          // (reported as "capture runs, but no viewpoint is ever listed").
+          let result: Awaited<ReturnType<typeof publishPanorama>>;
+          try {
+            result = await publishPanorama(modelId, toPublish);
+          } catch (error) {
+            if (!(error instanceof PanoramaTooLargeError)) throw error;
+            // The faces were too big for the server to store. Squeeze them harder and send
+            // once more rather than losing the capture.
+            console.warn('[panorama] faces rejected as too large, compressing further:', error.message);
+            const tighter: PanoramaView = {
+              ...view,
+              faces: await compressFaces(view.faces, PANORAMA_FACE_TIGHT_CHARS),
+            };
+            console.info('[panorama] retry', { faceKb: faceSizesKb(tighter.faces) });
+            toPublish = tighter;
+            localViews.current.set(view.id, tighter);
+            result = await publishPanorama(modelId, tighter);
+          }
+
+          // Read the view back from the server - that is what the client link will read. A
+          // 200 response alone used to be enough to claim success, which is how a save that
+          // never landed still looked saved until the panel was reopened.
           const saved = await listPanoramas(modelId).catch(() => null);
-          setViews(saved ?? [...views.map((v) => v), meta]);
+          const landed =
+            saved !== null
+              ? saved.some((row) => row.id === view.id)
+              : await verifyPanoramaSaved(modelId, view.id).catch(() => false);
+          console.info('[panorama] publish result', {
+            id: view.id,
+            bodyKb: Math.round(result.bytes / 1024),
+            listed: saved ? saved.length : 'unavailable',
+            landed,
+          });
+          if (!landed) {
+            throw new Error(
+              `The server accepted the view (${Math.round(result.bytes / 1024)} KB) but it is not in this model's tour list`,
+            );
+          }
+          setViews(saved ?? [...views, meta]);
           showToast.success('360 view saved', 'Your client link can open this tour now.');
         } catch (error) {
           // Keep the capture usable for this session instead of discarding it - a failed save
           // looked identical to a capture that never happened.
+          console.error('[panorama] save failed:', error);
+          localViews.current.set(view.id, toPublish);
           setViews((prev) => (prev.some((v) => v.id === view.id) ? prev : [...prev, meta]));
           showToast.error(
             'Captured, but not saved to the tour',
@@ -99,7 +154,7 @@ export default function PanoramaPanel({ engine, scene, modelId, isAdmin, onClose
     } finally {
       setBusy(false);
     }
-  }, [engine, scene, name, views.length, isAdmin, hasModel, modelId]);
+  }, [engine, scene, name, views, isAdmin, hasModel, modelId]);
 
   const openView = useCallback(
     async (id: string) => {

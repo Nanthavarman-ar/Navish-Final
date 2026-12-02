@@ -2897,9 +2897,17 @@ app.put('/make-server-cf230d31/api/admin/plotmap', async (c) => {
 // ---- 360° tour viewpoints (one row per viewpoint) ------------------------
 
 const panoramaKeyFor = (modelId: string, id: string) => 'panorama:' + modelId + ':' + id;
+// Each face is its own row. A viewpoint's six faces used to travel and be stored as one
+// blob, which made a single save a multi-megabyte write and made the tour list download
+// every face of every view just to show names. Now the list reads only metadata, and a
+// save writes six small rows ('panorama_face:' so they never match the 'panorama:' prefix).
+const panoramaFaceKeyFor = (modelId: string, id: string, index: number) =>
+  'panorama_face:' + modelId + ':' + id + ':' + index;
+const panoramaFaceKeys = (modelId: string, id: string) =>
+  [0, 1, 2, 3, 4, 5].map((index) => panoramaFaceKeyFor(modelId, id, index));
 const isValidPanoramaId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
-const MAX_PANORAMA_FACE_CHARS = 600_000; // one 720px JPEG face
+const MAX_PANORAMA_FACE_CHARS = 600_000; // one compressed 720px JPEG face, base64
 
 app.get('/make-server-cf230d31/public/panoramas', async (c) => {
   const modelId = c.req.query('model');
@@ -2928,9 +2936,32 @@ app.get('/make-server-cf230d31/public/panorama', async (c) => {
   const id = c.req.query('id');
   if (!isValidModelId(modelId) || !isValidPanoramaId(id)) return c.json({ view: null });
   try {
-    const view = await kv.get(panoramaKeyFor(modelId, id));
-    if (view) c.header('Cache-Control', 'public, max-age=300');
-    return c.json({ view: view || null });
+    const meta = await kv.get(panoramaKeyFor(modelId, id));
+    if (!meta) return c.json({ view: null });
+    // Faces live in their own rows. Read in key order rather than with one `in (...)`
+    // query: a batched read returns rows in whatever order the database likes, and the
+    // six faces are positional (px, py, pz, nx, ny, nz) - shuffling them would scramble
+    // the skybox. A viewpoint stored before the split keeps them inline and still works.
+    const faces = Array.isArray(meta.faces)
+      ? meta.faces
+      : await Promise.all(panoramaFaceKeys(modelId, id).map((key) => kv.get(key)));
+    if (!Array.isArray(faces) || faces.length !== 6 || faces.some((face) => typeof face !== 'string' || !face)) {
+      // Metadata without its faces means a save was interrupted - say so instead of sending
+      // the viewer an empty skybox.
+      return c.json({ view: null });
+    }
+    c.header('Cache-Control', 'public, max-age=300');
+    return c.json({
+      view: {
+        id: meta.id,
+        name: meta.name || 'Viewpoint',
+        position: meta.position || { x: 0, y: 0, z: 0 },
+        yawDeg: Number(meta.yawDeg) || 0,
+        updatedAt: meta.updatedAt || null,
+        modelId: meta.modelId,
+        faces,
+      },
+    });
   } catch (error) {
     console.error('Panorama fetch error:', error);
     return c.json({ error: 'Failed to fetch the view' }, 500);
@@ -2952,8 +2983,16 @@ app.put('/make-server-cf230d31/api/admin/panorama', async (c) => {
       return c.json({ error: 'A 360 view needs exactly six faces' }, 400);
     }
     const faces = view.faces.map((face: unknown) => (typeof face === 'string' ? face : ''));
-    if (faces.some((face: string) => !face || face.length > MAX_PANORAMA_FACE_CHARS)) {
-      return c.json({ error: 'A captured face is too large to store' }, 413);
+    const oversized = faces.findIndex((face: string) => !face || face.length > MAX_PANORAMA_FACE_CHARS);
+    if (oversized !== -1) {
+      // Name the offending face and its real size - "a face is too large" was impossible to
+      // act on from the client side.
+      return c.json(
+        {
+          error: `Face ${oversized + 1} of 6 is ${Math.round((faces[oversized]?.length || 0) / 1024)} KB (limit ${Math.round(MAX_PANORAMA_FACE_CHARS / 1024)} KB)`,
+        },
+        413,
+      );
     }
 
     const stored = {
@@ -2965,13 +3004,16 @@ app.put('/make-server-cf230d31/api/admin/panorama', async (c) => {
         z: Number(view?.position?.z) || 0,
       },
       yawDeg: Number(view.yawDeg) || 0,
-      faces,
       updatedAt: new Date().toISOString(),
       modelId,
     };
 
+    // Faces first, metadata last: the tour list reads metadata, so an interrupted save can
+    // never leave a viewpoint listed that has no images behind it.
+    const keys = panoramaFaceKeys(modelId, view.id);
+    await Promise.all(keys.map((key, index) => kv.set(key, faces[index])));
     await kv.set(panoramaKeyFor(modelId, view.id), stored);
-    return c.json({ view: stored });
+    return c.json({ view: { ...stored, faces } });
   } catch (error) {
     console.error('Panorama save error:', error);
     return c.json({ error: 'Failed to save the view' }, 500);
@@ -2988,7 +3030,9 @@ app.delete('/make-server-cf230d31/api/admin/panorama', async (c) => {
     if (!isValidModelId(modelId) || !isValidPanoramaId(id)) {
       return c.json({ error: 'model and id are required' }, 400);
     }
-    await kv.del(panoramaKeyFor(modelId, id));
+    // The metadata row and the six face rows go together - deleting only the metadata used
+    // to leave the images behind in the table forever.
+    await kv.mdel([panoramaKeyFor(modelId, id), ...panoramaFaceKeys(modelId, id)]);
     return c.json({ message: 'Viewpoint removed' });
   } catch (error) {
     console.error('Panorama delete error:', error);

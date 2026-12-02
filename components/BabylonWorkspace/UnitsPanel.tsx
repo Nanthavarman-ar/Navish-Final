@@ -9,6 +9,7 @@ import {
   type UnitInfo,
 } from './unitsData';
 import { defaultUnitsConfig, sortedFloors, unitsOnFloor, type UnitsConfig, type UnitsSyncStatus } from './unitsConfig';
+import { showToast } from '../utils/toast';
 
 interface UnitsPanelProps {
   config: UnitsConfig;
@@ -280,7 +281,15 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                             type="button"
                             onClick={() => {
                               const y = getCameraTargetY?.();
-                              if (y === null || y === undefined) return;
+                              if (y === null || y === undefined || !Number.isFinite(y)) {
+                                // Returning silently made the button look dead. It only has
+                                // a height to capture once a model and a camera exist.
+                                showToast.info(
+                                  'No height to capture yet',
+                                  'Load the model, stand on the storey you want, then press Use view again.',
+                                );
+                                return;
+                              }
                               onChange({
                                 ...config,
                                 floors: config.floors.map((x, i) => (i === index ? { ...x, height: y } : x)),
