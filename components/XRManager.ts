@@ -579,6 +579,14 @@ export class XRManager {
       const forward = camera.getForwardRay().direction;
       plane.position = camera.position.add(forward.scale(0.95)).add(new Vector3(0, -0.08, 0));
       plane.lookAt(camera.position);
+      // A CreatePlane's GUI texture is painted on its -Z face (planeBuilder gives every
+      // vertex the normal (0, 0, -1)), while lookAt aims the plane's +Z at its target - so
+      // aiming the card straight at the camera turned its BACK to the viewer, and the AR
+      // placement panel read as mirrored text ("1:1 size", "Re-place", "Mirror" all
+      // backwards) on any device that shows this floating card instead of wrist-mounting
+      // it. Half a turn about Y keeps the panel aimed where it was and its text upright,
+      // with the readable face toward the user.
+      plane.rotation.y += Math.PI;
     }
   }
 
