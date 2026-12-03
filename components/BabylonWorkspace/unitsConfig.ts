@@ -1,5 +1,5 @@
 import React from 'react';
-import { SAMPLE_FLOORS, SAMPLE_UNITS, type FloorConfig, type UnitInfo } from './unitsData';
+import { SAMPLE_FLOORS, SAMPLE_UNITS, type FloorConfig, type FloorView, type UnitInfo } from './unitsData';
 import { fetchPublishedUnits, publishUnits } from './unitsRemote';
 
 /**
@@ -49,6 +49,39 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function finiteOrNull(value: unknown): number | null {
+  return isFiniteNumber(value) ? value : null;
+}
+
+function vec3OrNull(value: unknown): { x: number; y: number; z: number } | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as { x?: unknown; y?: unknown; z?: unknown };
+  const x = finiteOrNull(v.x);
+  const y = finiteOrNull(v.y);
+  const z = finiteOrNull(v.z);
+  return x === null || y === null || z === null ? null : { x, y, z };
+}
+
+/** Tolerant read of a saved per-floor camera view; a partial one is dropped entirely. */
+export function sanitiseFloorView(raw: unknown): FloorView | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const source = raw as Record<string, unknown>;
+  const position = vec3OrNull(source.position);
+  if (!position) return null;
+  const view: FloorView = { position };
+  const rotation = vec3OrNull(source.rotation);
+  if (rotation) view.rotation = rotation;
+  const target = vec3OrNull(source.target);
+  if (target) view.target = target;
+  const alpha = finiteOrNull(source.alpha);
+  const beta = finiteOrNull(source.beta);
+  const radius = finiteOrNull(source.radius);
+  if (alpha !== null) view.alpha = alpha;
+  if (beta !== null) view.beta = beta;
+  if (radius !== null) view.radius = radius;
+  return view;
+}
+
 /** Tolerant of older/partial payloads - never let a bad blob break the workspace. */
 export function sanitiseUnitsConfig(raw: unknown): UnitsConfig | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -57,9 +90,17 @@ export function sanitiseUnitsConfig(raw: unknown): UnitsConfig | null {
 
   const floors: FloorConfig[] = candidate.floors
     .filter((f): f is FloorConfig => !!f && isFiniteNumber(f.level) && typeof f.name === 'string')
-    .map((f) => (isFiniteNumber((f as { height?: unknown }).height)
-      ? { level: f.level, name: f.name, height: (f as { height: number }).height }
-      : { level: f.level, name: f.name }));
+    .map((f) => {
+      // Manual slice height and the saved per-floor camera view must survive a round trip
+      // through the server and the cache - dropping them here reverted every "Use view"
+      // back to "auto" the moment the debounced publish came back.
+      const floor: FloorConfig = { level: f.level, name: f.name };
+      const height = (f as { height?: unknown }).height;
+      if (isFiniteNumber(height)) floor.height = height;
+      const view = sanitiseFloorView((f as { view?: unknown }).view);
+      if (view) floor.view = view;
+      return floor;
+    });
 
   const validLevels = new Set(floors.map((f) => f.level));
   const units: UnitInfo[] = candidate.units

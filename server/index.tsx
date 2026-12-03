@@ -2663,6 +2663,41 @@ function cleanNumber(value: unknown, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, n));
 }
 
+// A floor's manual slice height and the camera view the admin framed with "Use view".
+// These two are what make the floor controls line up with the building, and they were being
+// dropped right here: every publish returned a config without them, so the admin's own
+// "Use view" reverted to "auto" a moment after it was set and client links never got it.
+const sanitiseFiniteNumber = (value: any): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 1000) / 1000 : null;
+
+const sanitiseVec3 = (value: any): { x: number; y: number; z: number } | null => {
+  if (!value || typeof value !== 'object') return null;
+  const x = sanitiseFiniteNumber(value.x);
+  const y = sanitiseFiniteNumber(value.y);
+  const z = sanitiseFiniteNumber(value.z);
+  if (x === null || y === null || z === null) return null;
+  const clamp = (n: number) => Math.max(-100_000, Math.min(100_000, n));
+  return { x: clamp(x), y: clamp(y), z: clamp(z) };
+};
+
+function sanitiseFloorView(raw: any): any | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const position = sanitiseVec3(raw.position);
+  if (!position) return null;
+  const view: any = { position };
+  const rotation = sanitiseVec3(raw.rotation);
+  if (rotation) view.rotation = rotation;
+  const target = sanitiseVec3(raw.target);
+  if (target) view.target = target;
+  const alpha = sanitiseFiniteNumber(raw.alpha);
+  if (alpha !== null) view.alpha = alpha;
+  const beta = sanitiseFiniteNumber(raw.beta);
+  if (beta !== null) view.beta = beta;
+  const radius = sanitiseFiniteNumber(raw.radius);
+  if (radius !== null) view.radius = Math.max(0.01, radius);
+  return view;
+}
+
 function sanitiseUnitsPayload(raw: any): any | null {
   if (!raw || typeof raw !== 'object') return null;
   if (!Array.isArray(raw.floors) || !Array.isArray(raw.units)) return null;
@@ -2670,7 +2705,12 @@ function sanitiseUnitsPayload(raw: any): any | null {
   const seenLevels = new Set<number>();
   const floors = raw.floors.slice(0, MAX_UNIT_FLOORS).map((f: any) => {
     const level = Math.round(cleanNumber(f?.level, 0, -99, 999));
-    return { level, name: cleanText(f?.name) };
+    const floor: any = { level, name: cleanText(f?.name) };
+    const height = sanitiseFiniteNumber(f?.height);
+    if (height !== null) floor.height = Math.max(-1000, Math.min(5000, height));
+    const view = sanitiseFloorView(f?.view);
+    if (view) floor.view = view;
+    return floor;
   }).filter((f: any) => {
     if (seenLevels.has(f.level)) return false;
     seenLevels.add(f.level);

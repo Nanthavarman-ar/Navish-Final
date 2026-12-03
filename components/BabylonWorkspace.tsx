@@ -11,7 +11,7 @@ import './BabylonWorkspace/glassFloors.css';
 import './BabylonWorkspace/glassPanels.css';
 
 // Core Babylon.js imports only (minimal for initial load)
-import { Engine, Scene, ArcRotateCamera, FreeCamera, UniversalCamera, HemisphericLight, DirectionalLight, PointLight, Vector3, Vector2, Quaternion, Color3, Color4, Mesh, AbstractMesh, StandardMaterial, DefaultRenderingPipeline, SSAO2RenderingPipeline, SSRRenderingPipeline, TAARenderingPipeline, IblShadowsRenderPipeline, HighlightLayer, PBRMaterial, Material, ImageProcessingConfiguration, ColorCurves, PointerInfo, PickingInfo, Camera, PointerEventTypes, ParticleSystem, MeshBuilder, Texture, GizmoManager, GizmoAnchorPoint, ShadowGenerator, CascadedShadowGenerator, Ray, Axis, BoundingBoxRenderer, FSR1RenderingPipeline, GIRSMManager, GIRSM, ReflectiveShadowMap, ReflectionProbe, RenderTargetTexture } from '@babylonjs/core';
+import { Engine, Scene, ArcRotateCamera, FreeCamera, UniversalCamera, HemisphericLight, DirectionalLight, PointLight, Vector3, Vector2, Quaternion, Color3, Color4, Mesh, AbstractMesh, StandardMaterial, DefaultRenderingPipeline, SSAO2RenderingPipeline, SSRRenderingPipeline, TAARenderingPipeline, IblShadowsRenderPipeline, HighlightLayer, PBRMaterial, Material, ImageProcessingConfiguration, ColorCurves, PointerInfo, PickingInfo, Camera, PointerEventTypes, ParticleSystem, MeshBuilder, Texture, GizmoManager, GizmoAnchorPoint, ShadowGenerator, CascadedShadowGenerator, Ray, Axis, BoundingBoxRenderer, FSR1RenderingPipeline, GIRSMManager, GIRSM, ReflectiveShadowMap, ReflectionProbe, RenderTargetTexture, Plane } from '@babylonjs/core';
 import { WaterMaterial } from '@babylonjs/materials/water';
 import { PerlinNoiseProceduralTexture } from '@babylonjs/procedural-textures';
 
@@ -40,7 +40,7 @@ import { renderLeftPanel, renderTopBar, renderRightPanel, renderBottomPanel, ren
 import UnitsPanel from './BabylonWorkspace/UnitsPanel';
 import FloorSelector from './BabylonWorkspace/FloorSelector';
 import { GuidedTour, shouldAutoStartTour } from './BabylonWorkspace/GuidedTour';
-import type { UnitInfo } from './BabylonWorkspace/unitsData';
+import type { FloorView, UnitInfo } from './BabylonWorkspace/unitsData';
 import { sortedFloors, unitsOnFloor, useUnitsConfig } from './BabylonWorkspace/unitsConfig';
 
 // Interfaces
@@ -2033,14 +2033,22 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   }, [getModelBounds]);
 
   // --- Floor picker (Step 2) -------------------------------------------------
-  // "Enter level N" frames that level vertically. The cutaway is opt-in and only hides
-  // meshes whose whole bounding box sits above the level plane, restoring every single
-  // one of them on exit - so a model that is one merged mesh simply leaves the cutaway
-  // doing nothing rather than blanking the scene.
+  // "Enter level N" frames that level vertically; the cutaway slices the building at the
+  // level's own height.
+  //
+  // It used to *hide* every mesh whose whole bounding box sat above the plane, which only
+  // works when each storey is its own mesh. On a real export the walls run through several
+  // floors (so they were never hidden and stuck up through the cut) or the whole building is
+  // one merged mesh (so nothing was ever hidden) - reported as the slice not working. A
+  // horizontal clip plane on the materials is an actual cut: every surface above the level
+  // is clipped, whatever the mesh layout, and nothing is destroyed on the way out.
+  const cutawayClipRef = useRef<Array<{ material: Material; previous: Plane | null }>>([]);
+
   const restoreCutaway = React.useCallback(() => {
-    cutawayRestoreRef.current.forEach((wasVisible, mesh) => {
-      mesh.isVisible = wasVisible;
-    });
+    for (const entry of cutawayClipRef.current) {
+      entry.material.clipPlane = entry.previous;
+    }
+    cutawayClipRef.current = [];
     cutawayRestoreRef.current.clear();
   }, []);
 
@@ -2049,14 +2057,26 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     if (!scene) return;
     restoreCutaway();
     if (worldY === null) return;
+    // Plane(normal, d) keeps the side where dot(normal, p) + d >= 0, so a downward normal
+    // with d = worldY keeps everything at or below the level.
+    const plane = new Plane(0, -1, 0, worldY);
+    // The sky/skybox and the helper meshes must not be clipped: cutting the sky dome makes
+    // the whole background vanish, and a clipped measure tape hangs in mid-air.
+    const protectedMaterials = new Set<unknown>();
     for (const mesh of scene.meshes) {
-      if (!mesh.name || mesh.infiniteDistance) continue;
-      if (mesh.name.startsWith('measure_') || mesh.name.startsWith('preview_') || mesh.name.startsWith('measurement_')) continue;
-      const bb = mesh.getBoundingInfo().boundingBox;
-      if (bb.minimumWorld.y > worldY) {
-        cutawayRestoreRef.current.set(mesh, mesh.isVisible);
-        mesh.isVisible = false;
-      }
+      const name = mesh.name || '';
+      const isHelper = !name
+        || mesh.infiniteDistance
+        || name.startsWith('measure_')
+        || name.startsWith('preview_')
+        || name.startsWith('measurement_');
+      if (isHelper && mesh.material) protectedMaterials.add(mesh.material);
+    }
+    for (const material of scene.materials) {
+      if (protectedMaterials.has(material)) continue;
+      if (!('clipPlane' in material)) continue;
+      cutawayClipRef.current.push({ material, previous: material.clipPlane ?? null });
+      material.clipPlane = plane;
     }
   }, [restoreCutaway]);
 
@@ -2081,11 +2101,26 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     // An admin-set height wins over the estimate: that is what makes "Enter level 3" land on
     // the real third storey (and the cutaway slice the right slab) instead of guessing from
     // the model's total height, which is wrong on any building with uneven floors.
-    const configured = floors.find((f) => f.level === level)?.height;
+    const floor = floors.find((f) => f.level === level);
+    const configured = floor?.height;
     const y = typeof configured === 'number' && Number.isFinite(configured)
       ? configured
       : bounds.minY + (bounds.maxY - bounds.minY) * (0.18 + 0.64 * t);
-    if (typeof (camera as any).setTarget === 'function') {
+    // A view the admin framed for this floor ("Use view") wins over calculated framing -
+    // the point of setting the floors by hand is that "Enter level" lands where they
+    // decided, camera included, instead of wherever the model's bounds put it.
+    const savedView = floor?.view;
+    const canOrbit = typeof (camera as any).setTarget === 'function';
+    if (savedView?.target && canOrbit) {
+      const arcCam = camera as ArcRotateCamera;
+      arcCam.setTarget(new Vector3(savedView.target.x, savedView.target.y, savedView.target.z));
+      if (typeof savedView.alpha === 'number') arcCam.alpha = savedView.alpha;
+      if (typeof savedView.beta === 'number') arcCam.beta = savedView.beta;
+      if (typeof savedView.radius === 'number') arcCam.radius = savedView.radius;
+    } else if (savedView?.position && !canOrbit) {
+      if (savedView.rotation) camera.rotation.set(savedView.rotation.x, savedView.rotation.y, savedView.rotation.z);
+      camera.position.set(savedView.position.x, savedView.position.y, savedView.position.z);
+    } else if (canOrbit) {
       const arcCam = camera as ArcRotateCamera;
       arcCam.setTarget(new Vector3(bounds.center.x, y, bounds.center.z));
       arcCam.radius = Math.max(bounds.size * 1.05, 2);
@@ -2124,6 +2159,28 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     const position = (camera as unknown as { globalPosition?: Vector3 }).globalPosition ?? camera.position;
     if (!position || !Number.isFinite(position.y)) return null;
     return Math.round((position.y - 1.7) * 100) / 100;
+  }, []);
+
+  // The camera framing saved with the same "Use view" press, so the floor remembers the
+  // view the admin chose (orbit angles included) and "Enter level" can return to it exactly.
+  const getFloorView = React.useCallback((): FloorView | null => {
+    const camera = cameraRef.current;
+    if (!camera) return null;
+    const round = (value: number) => Math.round(value * 1000) / 1000;
+    const position = (camera as unknown as { globalPosition?: Vector3 }).globalPosition ?? camera.position;
+    if (!position) return null;
+    const view: FloorView = { position: { x: round(position.x), y: round(position.y), z: round(position.z) } };
+    const target = (camera as Partial<ArcRotateCamera>).target;
+    if (target) {
+      view.target = { x: round(target.x), y: round(target.y), z: round(target.z) };
+      const orbit = camera as ArcRotateCamera;
+      if (Number.isFinite(orbit.alpha)) view.alpha = round(orbit.alpha);
+      if (Number.isFinite(orbit.beta)) view.beta = round(orbit.beta);
+      if (Number.isFinite(orbit.radius)) view.radius = round(orbit.radius);
+    } else if (camera.rotation) {
+      view.rotation = { x: round(camera.rotation.x), y: round(camera.rotation.y), z: round(camera.rotation.z) };
+    }
+    return view;
   }, []);
 
   const handleCutawayChange = React.useCallback((next: boolean) => {
@@ -6570,6 +6627,7 @@ const getCategoryDescription = (categoryName: string): string => {
               currentLevel={currentLevel}
               onFloorSelect={enterLevel}
               getCameraTargetY={getCameraTargetY}
+              getFloorView={getFloorView}
             />
             {/* Floor picker only exists once the admin has published floors. */}
             <FloorSelector

@@ -38,6 +38,22 @@ export interface UnitInfo {
   focus: UnitFocus;
 }
 
+/**
+ * The camera framing the admin set for one floor ("Use view"). Stored per floor so
+ * "Enter level" returns to the exact view they chose instead of a calculated guess.
+ */
+export interface FloorView {
+  /** Where the camera stood - used by Walk/Fly, and as the fallback in any mode. */
+  position: { x: number; y: number; z: number };
+  /** Walk/Fly look direction (Euler). */
+  rotation?: { x: number; y: number; z: number };
+  /** Orbit look-at point, with the orbit angles and distance that framed it. */
+  target?: { x: number; y: number; z: number };
+  alpha?: number;
+  beta?: number;
+  radius?: number;
+}
+
 export interface FloorConfig {
   /** Numeric level - drives ordering and the camera height. */
   level: number;
@@ -52,6 +68,8 @@ export interface FloorConfig {
    * disconnected from the building).
    */
   height?: number;
+  /** Camera framing captured with the same "Use view" press as `height`. */
+  view?: FloorView;
 }
 
 // --- INR formatting -------------------------------------------------------

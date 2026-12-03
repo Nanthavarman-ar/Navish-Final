@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import {
   CONTACT_EMAIL, autoFocus, enquiryMailto, formatPrice, formatPriceFull,
+  type FloorView,
   type UnitInfo,
 } from './unitsData';
 import { defaultUnitsConfig, sortedFloors, unitsOnFloor, type UnitsConfig, type UnitsSyncStatus } from './unitsConfig';
@@ -33,6 +34,8 @@ interface UnitsPanelProps {
   onFloorSelect?: (level: number) => void;
   /** Current camera target Y - what the editor's "Use view" button captures as a floor height. */
   getCameraTargetY?: () => number | null;
+  /** Current camera framing, saved with that same press so "Enter level" returns to it. */
+  getFloorView?: () => FloorView | null;
 }
 
 const STATUS_STYLE: Record<UnitInfo['status'], string> = {
@@ -57,7 +60,7 @@ const newId = () => `u_${Math.random().toString(36).slice(2, 9)}`;
  */
 const UnitsPanel: React.FC<UnitsPanelProps> = ({
   config, onChange, selected, onSelect, open, setOpen, isAdmin = false, syncStatus, syncError,
-  currentLevel = null, onFloorSelect, getCameraTargetY,
+  currentLevel = null, onFloorSelect, getCameraTargetY, getFloorView,
 }) => {
   const floors = React.useMemo(() => sortedFloors(config), [config]);
   const [floor, setFloor] = React.useState<number | null>(() => selected?.floor ?? floors[0]?.level ?? null);
@@ -202,8 +205,9 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                     <p className="px-1 text-[11px] text-white/40">No floors yet.</p>
                   )}
                   <p className="px-1 pb-1.5 text-[10.5px] leading-snug text-white/40">
-                    Fly the camera to a storey, then tap <span className="text-cyan-300">Use view</span> so its
-                    floor height matches the building - the cutaway and &quot;Enter level&quot; use it.
+                    Frame a storey (orbit, walk or fly) and tap <span className="text-cyan-300">Use view</span> -
+                    it saves that level&apos;s slice height <em>and</em> its camera. You can also type the
+                    height yourself; what you set is what the cutaway cuts at and where &quot;Enter level&quot; goes.
                   </p>
                   <div className="space-y-1.5">
                     {/* Keyed by the floor's position in the stored array, not by its level
@@ -281,18 +285,24 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                             type="button"
                             onClick={() => {
                               const y = getCameraTargetY?.();
-                              if (y === null || y === undefined || !Number.isFinite(y)) {
+                              const view = getFloorView?.();
+                              const hasHeight = typeof y === 'number' && Number.isFinite(y);
+                              if (!hasHeight && !view) {
                                 // Returning silently made the button look dead. It only has
-                                // a height to capture once a model and a camera exist.
+                                // something to capture once a model and a camera exist.
                                 showToast.info(
-                                  'No height to capture yet',
-                                  'Load the model, stand on the storey you want, then press Use view again.',
+                                  'No view to capture yet',
+                                  'Load the model, frame the storey you want, then press Use view again.',
                                 );
                                 return;
                               }
+                              // Height (the slice plane) and the camera framing are saved
+                              // together, so this level opens exactly as it was set up.
                               onChange({
                                 ...config,
-                                floors: config.floors.map((x, i) => (i === index ? { ...x, height: y } : x)),
+                                floors: config.floors.map((x, i) => (i === index
+                                  ? { ...x, ...(hasHeight ? { height: y } : {}), ...(view ? { view } : {}) }
+                                  : x)),
                               });
                               onFloorSelect?.(f.level);
                             }}
@@ -302,7 +312,9 @@ const UnitsPanel: React.FC<UnitsPanelProps> = ({
                             <Crosshair className="w-3 h-3" />
                             Use view
                           </button>
-                          <span className="nz-floor-editor-hint">{f.height === undefined ? 'estimated' : 'set'}</span>
+                          <span className="nz-floor-editor-hint">
+                            {f.height === undefined ? 'estimated' : f.view ? 'set + view' : 'set'}
+                          </span>
                         </div>
                       </div>
                     ))}
