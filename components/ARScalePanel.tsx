@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Scene, AbstractMesh, Vector3 } from '@babylonjs/core';
 import { X, Maximize2, RotateCcw, RotateCw, Move } from 'lucide-react';
 import { Button } from './ui/button';
 import type { XRManager } from './XRManager';
 import { usePanelStack } from '../hooks/usePanelStack';
 import { showToast } from './utils/toast';
+import { pushToolHistoryAction } from './utils/toolHistory';
 
 interface ARScalePanelProps {
   scene: Scene;
@@ -71,7 +72,9 @@ const ARScalePanel: React.FC<ARScalePanelProps> = ({ scene, onClose, xrManagerRe
     return scene.meshes.filter((m) => m.name && !EXCLUDED_NAME_PATTERN.test(m.name) && !isSkyboxMesh(m.name) && !m.parent);
   }, [scene]);
 
-  const applyScale = useCallback((newScale: number) => {
+  // The actual apply, without history - used by the controls below AND by undo/redo
+  // itself (which must not push yet another entry when it replays a change).
+  const applyScaleRaw = useCallback((newScale: number) => {
     setScale(newScale);
     if (liveARActive) {
       xrManagerRef!.current!.setPlacedModelScale(newScale);
@@ -82,11 +85,40 @@ const ARScalePanel: React.FC<ARScalePanelProps> = ({ scene, onClose, xrManagerRe
     });
   }, [getScalableMeshes, liveARActive, xrManagerRef]);
 
+  // Scale changes are undoable like every other edit (in a live AR session this is the
+  // only way to change the model's size at all - there is no gizmo entry for it). A slider
+  // fires on every tick, so consecutive pushes are throttled into coarse steps instead of
+  // flooding the 50-entry history.
+  const lastScaleHistoryAtRef = useRef(0);
+  const applyScale = useCallback((newScale: number) => {
+    const before = liveARActive ? (xrManagerRef?.current?.getPlacementScale() ?? scale) : scale;
+    applyScaleRaw(newScale);
+    if (Math.abs(before - newScale) < 1e-4) return;
+    const now = Date.now();
+    if (now - lastScaleHistoryAtRef.current < 500) return;
+    lastScaleHistoryAtRef.current = now;
+    pushToolHistoryAction({
+      label: 'Model scale',
+      undo: () => { applyScaleRaw(before); },
+      redo: () => { applyScaleRaw(newScale); },
+    });
+  }, [applyScaleRaw, liveARActive, scale, xrManagerRef]);
+
   // In a live AR session go through XRManager's own reset: it also backs a true-size model
   // away from the camera (a real building cannot be looked at from arm's length).
   const handleReset = () => {
     if (liveARActive && xrManagerRef?.current) {
-      xrManagerRef.current.resetPlacedModelScale();
+      const xr = xrManagerRef.current;
+      const before = xr.getPlacementScale();
+      // Reset also backs a true-size model away from the camera, so undo restores the
+      // previous scale through the same setter rather than pretending the camera move
+      // never happened.
+      pushToolHistoryAction({
+        label: 'Model scale reset',
+        undo: () => { xr.setPlacedModelScale(before); },
+        redo: () => { xr.resetPlacedModelScale(); },
+      });
+      xr.resetPlacedModelScale();
       setScale(1);
       return;
     }

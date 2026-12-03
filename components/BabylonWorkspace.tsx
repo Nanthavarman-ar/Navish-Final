@@ -41,7 +41,7 @@ import UnitsPanel from './BabylonWorkspace/UnitsPanel';
 import FloorSelector from './BabylonWorkspace/FloorSelector';
 import { GuidedTour, shouldAutoStartTour } from './BabylonWorkspace/GuidedTour';
 import type { FloorView, UnitInfo } from './BabylonWorkspace/unitsData';
-import { sortedFloors, unitsOnFloor, useUnitsConfig } from './BabylonWorkspace/unitsConfig';
+import { sortedFloors, unitsOnFloor, useUnitsConfig, type UnitsConfig } from './BabylonWorkspace/unitsConfig';
 
 // Interfaces
 import * as AnimationInterfaces from './interfaces/AnimationInterfaces';
@@ -155,6 +155,7 @@ import { PresentationManager } from './PresentationManager';
 import { IoTManager } from './IoTManager';
 import { captureSceneEdits, applySceneEdits, mergeAndSaveSceneEdits, loadSceneEdits, stripMeshTransforms, type SceneEditsData, type SavedSwatchMarker } from './utils/sceneEditsPersistence';
 import { getAnnotationHistoryOps, getSwatchHistoryOps, type AnnotationRecord } from './utils/historyBridge';
+import { TOOL_HISTORY_EVENT, type ToolHistoryAction } from './utils/toolHistory';
 import { mergeDecorativeMeshes, thinInstanceDecorativeMeshes, isDecorativeClutterMesh } from './utils/meshMerging';
 import { runChunked } from './utils/runChunked';
 import { enhanceImportedMaterials } from './utils/materialEnhancement';
@@ -1664,6 +1665,12 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     // utils/historyBridge.ts).
     | { kind: 'annotation'; action: 'add' | 'delete'; record: AnnotationRecord }
     | { kind: 'swatch'; action: 'add' | 'delete'; marker: SavedSwatchMarker }
+    // Anything a tool changes that has no natural mesh/material diff of its own (AR
+    // placement scale, floor/unit layout, a panel's own state) pushes the two functions
+    // that put the world back to before/after. This is what makes undo/redo/reset cover
+    // every tool rather than only the ones with a dedicated entry kind - see
+    // utils/toolHistory.ts.
+    | { kind: 'action'; label: string; undo: () => void | Promise<void>; redo: () => void | Promise<void> }
     | { kind: 'delete'; mesh: AbstractMesh };
   const undoHistoryRef = useRef<UndoEntry[]>([]);
   // Everything popped off the undo stack, inverted - Ctrl+Shift+Z / the dock's Redo.
@@ -2379,7 +2386,28 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     }, 1500);
   }, [currentModelId]);
 
+  // Every tool change that isn't a mesh/material edit arrives here (see
+  // utils/toolHistory.ts) and joins the same undo stack as everything else, so Undo,
+  // Redo and Reset behave identically no matter which tool made the change. A ref keeps
+  // this listener mounted once while still calling the latest pushUndo (which is declared
+  // below it - referring to it directly in the deps array would read it before it exists).
+  const pushUndoRef = React.useRef<(entry: UndoEntry) => void>(() => {});
+  React.useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<ToolHistoryAction>).detail;
+      if (!detail?.undo || !detail?.redo) return;
+      pushUndoRef.current({ kind: 'action', label: detail.label || 'Tool change', undo: detail.undo, redo: detail.redo });
+    };
+    window.addEventListener(TOOL_HISTORY_EVENT, handler);
+    return () => window.removeEventListener(TOOL_HISTORY_EVENT, handler);
+  }, []);
+
   const pushUndo = useCallback((entry: UndoEntry) => {
+    // Mark the mesh as user-edited so the next autosave is allowed to persist ITS
+    // transform (and only its transform) - see scheduleAutoSave.
+    if (entry.kind === 'transform' && entry.mesh?.name) {
+      editedMeshNamesRef.current.add(entry.mesh.name);
+    }
     undoHistoryRef.current.push(entry);
     if (undoHistoryRef.current.length > 50) undoHistoryRef.current.shift();
     // A fresh edit after undoing invalidates the redo branch - the usual editor rule.
@@ -2388,12 +2416,70 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     scheduleAutoSave();
   }, [scheduleAutoSave, syncHistoryDepth]);
 
+  React.useEffect(() => {
+    pushUndoRef.current = pushUndo;
+  }, [pushUndo]);
+
+  // Manual unit/floor edits were the one change in this panel that wasn't on the undo
+  // stack at all, so "I set the wrong floor height" could only be fixed by re-entering it
+  // (and the published config was already overwritten). Now each commit is undoable like
+  // any other edit.
+  const handleUnitsConfigChange = React.useCallback((next: UnitsConfig) => {
+    const previous = unitsConfig;
+    if (next === previous) return;
+    pushUndo({
+      kind: 'action',
+      label: 'Units & floors',
+      undo: () => { setUnitsConfig(previous); },
+      redo: () => { setUnitsConfig(next); },
+    });
+    setUnitsConfig(next);
+  }, [unitsConfig, setUnitsConfig, pushUndo]);
+
   // One-shot flip of the selected mesh across its local X axis (left-right mirror) -
   // negating a scaling component is the standard way to mirror a mesh in Babylon;
   // rendering stays correct (no inside-out faces) because Babylon flips the culling
   // winding order automatically whenever a mesh's world matrix has a negative
   // determinant. Pushes the same 'transform' undo entry shape the gizmo-drag snapshot
   // uses (BabylonWorkspace.tsx's transformMode effect) so Ctrl+Z un-mirrors it too.
+  // Puts every loaded mesh back to the transform it had when the file finished loading,
+  // i.e. undoes saved mesh transforms that have made the model drift/collapse. Returns how
+  // many meshes actually had to be moved.
+  const restoreLoadedModelTransforms = useCallback((): number => {
+    const base = loadedBaseTransformsRef.current;
+    if (base.size === 0) return 0;
+    let restored = 0;
+    loadedModelMeshesRef.current.forEach((mesh) => {
+      const state = base.get(mesh.name);
+      if (!state || !mesh.name || mesh.isDisposed()) return;
+      const rotatedDifferently = state.rotationQuaternion
+        ? !mesh.rotationQuaternion || !mesh.rotationQuaternion.equalsWithEpsilon(state.rotationQuaternion, 1e-4)
+        : !mesh.rotation.equalsWithEpsilon(state.rotation, 1e-4);
+      const differs = !mesh.position.equalsWithEpsilon(state.position, 1e-4)
+        || !mesh.scaling.equalsWithEpsilon(state.scaling, 1e-4)
+        || rotatedDifferently;
+      if (!differs) return;
+      // A frozen mesh silently ignores transform writes (same reason applyHistoryEntry
+      // unfreezes first); only the selected mesh is meant to stay unfrozen.
+      const wasFrozen = mesh !== pivotedMeshRef.current;
+      if (wasFrozen) {
+        mesh.unfreezeWorldMatrix();
+        mesh.doNotSyncBoundingInfo = false;
+      }
+      mesh.position.copyFrom(state.position);
+      if (state.rotationQuaternion) mesh.rotationQuaternion = state.rotationQuaternion.clone();
+      else mesh.rotation.copyFrom(state.rotation);
+      mesh.scaling.copyFrom(state.scaling);
+      if (wasFrozen && mesh.getTotalVertices() > 0 && !isLiveTransform(mesh)) {
+        mesh.freezeWorldMatrix();
+        mesh.doNotSyncBoundingInfo = true;
+      }
+      restored += 1;
+    });
+    editedMeshNamesRef.current.clear();
+    return restored;
+  }, []);
+
   const handleMirrorSelected = React.useCallback(() => {
     // A model placed/adjusted via AR (components/XRManager.ts) has its meshes reparented
     // under one shared placementRoot, which XRManager keeps alive even after exiting the
@@ -2403,7 +2489,12 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     // already uses for scale, for the same reason. Not undo-tracked on this path, matching
     // that existing precedent - the AR placement isn't part of the desktop undo stack.
     if (xrManagerRef.current?.hasActivePlacement()) {
-      xrManagerRef.current.mirrorPlacedModel();
+      // Mirroring the placed AR/VR model is now on the same undo stack as every other
+      // edit - mirroring is its own inverse, so undo and redo are the same call.
+      const xr = xrManagerRef.current;
+      const mirror = () => { xr.mirrorPlacedModel(); };
+      pushUndo({ kind: 'action', label: 'Mirror placed model', undo: mirror, redo: mirror });
+      mirror();
       showToast.success('Mirrored');
       return;
     }
@@ -5893,6 +5984,22 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   // apply logic used to live inline in the Ctrl+Z branch below, which made redo impossible
   // without a second copy of every kind - and the dock's buttons need the same path.
   const applyHistoryEntry = (entry: UndoEntry, direction: 'undo' | 'redo'): UndoEntry | Promise<UndoEntry | null> | null => {
+    if (entry.kind === 'action') {
+      // Unlike a captured transform snapshot, an action entry already carries both
+      // directions, so its own inverse is the same entry (undo still undoes, redo still
+      // redoes) rather than a swapped pair - swapping would make Redo replay the undo.
+      const inverse: UndoEntry = { kind: 'action', label: entry.label, undo: entry.undo, redo: entry.redo };
+      try {
+        const result = direction === 'undo' ? entry.undo() : entry.redo();
+        if (result && typeof (result as Promise<void>).then === 'function') {
+          return (result as Promise<void>).then(() => inverse).catch(() => null);
+        }
+        return inverse;
+      } catch (error) {
+        console.error(`Could not ${direction} "${entry.label}":`, error);
+        return null;
+      }
+    }
     if (entry.kind === 'transform') {
       if (entry.mesh.isDisposed()) return null;
       const inverse: UndoEntry = { kind: 'transform', mesh: entry.mesh, ...captureTransformState(entry.mesh) };
@@ -6047,7 +6154,22 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     if (historyApplyingRef.current) return;
     const count = undoHistoryRef.current.length;
     if (count === 0) {
-      showToast.info('Nothing to reset', 'No edits have been made since this model was opened');
+      // Nothing from this session to undo, so this is the one control that can still help a
+      // model whose saved positions have gone wrong (it moved and its pieces came apart,
+      // and stayed that way after a reload because the bad transforms were saved): put
+      // every mesh back to how the file was built and clear the saved transforms so it
+      // can't come back on the next load. Material colours are kept.
+      const restored = restoreLoadedModelTransforms();
+      if (restored > 0) {
+        const meshes = stripMeshTransforms(sceneEditsRef.current?.meshes);
+        sceneEditsRef.current = { ...sceneEditsRef.current, meshes };
+        void mergeAndSaveSceneEdits(currentModelId, { meshes }).then((saved) => {
+          if (!saved) showToast.error('Could not clear the saved positions', 'The model may move again on reload');
+        });
+        showToast.success('Model restored', `Put ${restored} mesh${restored === 1 ? '' : 'es'} back to how the file was built`);
+      } else {
+        showToast.info('Nothing to reset', 'No edits have been made since this model was opened');
+      }
       runAutoZoom();
       return;
     }
@@ -6677,7 +6799,7 @@ const getCategoryDescription = (categoryName: string): string => {
                 /workspace and the public /demo/:shareId viewer. */}
             <UnitsPanel
               config={unitsConfig}
-              onChange={setUnitsConfig}
+              onChange={handleUnitsConfigChange}
               selected={selectedUnit}
               onSelect={(unit) => { setSelectedUnit(unit); focusUnit(unit); }}
               open={unitsOpen}
@@ -6785,7 +6907,7 @@ const getCategoryDescription = (categoryName: string): string => {
                 type="button"
                 className="nz-dock-btn"
                 disabled={historyDepth.undo === 0}
-                title="Reset - undo every edit made since this model was opened (mesh, material, notes and swatch markers) and refit the view"
+                title="Reset - undo every edit made since this model was opened (mesh, material, notes, swatch markers, units/floors, AR/VR placement and any other tool that reports its change) and refit the view"
                 onClick={() => { void resetSessionEdits(); }}
               >
                 <RotateCcw className="w-4 h-4" />
