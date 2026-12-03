@@ -153,7 +153,7 @@ import { SimulationManager } from './SimulationManager';
 import { SustainabilityManager, SustainabilityReport } from './SustainabilityManager';
 import { PresentationManager } from './PresentationManager';
 import { IoTManager } from './IoTManager';
-import { captureSceneEdits, applySceneEdits, mergeAndSaveSceneEdits, loadSceneEdits, type SceneEditsData, type SavedSwatchMarker } from './utils/sceneEditsPersistence';
+import { captureSceneEdits, applySceneEdits, mergeAndSaveSceneEdits, loadSceneEdits, stripMeshTransforms, type SceneEditsData, type SavedSwatchMarker } from './utils/sceneEditsPersistence';
 import { getAnnotationHistoryOps, getSwatchHistoryOps, type AnnotationRecord } from './utils/historyBridge';
 import { mergeDecorativeMeshes, thinInstanceDecorativeMeshes, isDecorativeClutterMesh } from './utils/meshMerging';
 import { runChunked } from './utils/runChunked';
@@ -821,6 +821,10 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
       });
       loadedModelMeshesRef.current = [];
     }
+    // The outgoing model's edit tracking goes with it - otherwise a mesh name that also
+    // exists in the next model would be treated as an already-edited mesh there.
+    loadedBaseTransformsRef.current = new Map();
+    editedMeshNamesRef.current.clear();
     // Same reasoning as the mesh disposal just above - the previous model's ambient fill
     // lights (see ambientFillLights.ts) are positioned relative to ITS geometry, so they'd
     // be meaningless (and just extra unexplained light sources) once a different model
@@ -944,6 +948,31 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
           if (cancelled) return;
           const newMeshes = scene.meshes.filter((m) => !meshesBefore.has(m));
           loadedModelMeshesRef.current = newMeshes;
+          // Recorded before any saved edit is applied far below, so it always describes the
+          // file as exported. Duplicate-named meshes are skipped for the same reason the
+          // persistence layer skips them: one saved transform can't describe several
+          // meshes that started in different places.
+          const baseNameCounts = new Map<string, number>();
+          newMeshes.forEach((m) => {
+            if (m.name) baseNameCounts.set(m.name, (baseNameCounts.get(m.name) ?? 0) + 1);
+          });
+          const baseTransforms = new Map<string, {
+            position: Vector3;
+            rotation: Vector3;
+            rotationQuaternion: Quaternion | null;
+            scaling: Vector3;
+          }>();
+          newMeshes.forEach((m) => {
+            if (!m.name || (baseNameCounts.get(m.name) ?? 0) !== 1) return;
+            baseTransforms.set(m.name, {
+              position: m.position.clone(),
+              rotation: m.rotation.clone(),
+              rotationQuaternion: m.rotationQuaternion ? m.rotationQuaternion.clone() : null,
+              scaling: m.scaling.clone(),
+            });
+          });
+          loadedBaseTransformsRef.current = baseTransforms;
+          editedMeshNamesRef.current.clear();
           // Detect glTF-authored unlit materials (KHR_materials_unlit) - the standard,
           // Khronos-documented way a Blender bake gets exported as "unlit" at the file
           // level (an Emission shader wired straight to Material Output, no Principled
@@ -2319,7 +2348,27 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
       // via savePartialFeatureState) since this ref was last refreshed, and a mesh drag is
       // by far the most frequent save in the app - the single most likely place for that
       // staleness to actually bite.
-      const meshes = captureSceneEdits(loadedModelMeshesRef.current).meshes;
+      // Transforms are captured only for meshes the user actually edited this session,
+      // and merged field-by-field onto the previously saved record, so this save can
+      // neither invent an edit for an untouched mesh nor erase one saved earlier. Material
+      // colours are still captured for every loaded mesh (captureSceneEdits does that
+      // regardless of the name filter).
+      const captured = captureSceneEdits(loadedModelMeshesRef.current, editedMeshNamesRef.current).meshes;
+      const previous = sceneEditsRef.current?.meshes ?? {};
+      const meshes: SceneEditsData['meshes'] = { ...captured };
+      Object.entries(previous).forEach(([name, prev]) => {
+        const current = meshes[name];
+        if (!prev?.position || !prev.rotation || !prev.scaling) return;
+        // A mesh that wasn't edited keeps exactly the transform an earlier save recorded
+        // for it - never a live snapshot of where it happens to be right now.
+        const carried: SceneEditsData['meshes'][string] = {
+          position: prev.position,
+          rotation: prev.rotation,
+          scaling: prev.scaling,
+          ...(prev.rotationQuaternion ? { rotationQuaternion: prev.rotationQuaternion } : {}),
+        };
+        meshes[name] = current ? { ...carried, ...current } : carried;
+      });
       sceneEditsRef.current = { ...sceneEditsRef.current, meshes };
       // Quiet on success (this fires after every drag/edit - a toast each time would be
       // noisy), but a failed save here means the edit that was just made is NOT actually
@@ -2499,6 +2548,21 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
   // and disposing these first, loading a new/different model just piled its
   // meshes on top of whatever was loaded before).
   const loadedModelMeshesRef = useRef<AbstractMesh[]>([]);
+  // Names of the meshes the user actually moved/rotated/scaled/mirrored in this session.
+  // Only these get their transform persisted (see scheduleAutoSave) - a save must never
+  // freeze whatever every other mesh happened to look like at that instant into storage.
+  const editedMeshNamesRef = useRef<Set<string>>(new Set());
+  // Each loaded mesh's transform the moment the file finished loading, BEFORE any saved
+  // edit is applied on top (see the SceneLoader.Append success callback) - the "how the
+  // model was actually built" reference that Reset can restore when a model's saved
+  // positions have gone bad (a model whose pieces drifted apart and stayed that way
+  // across reloads).
+  const loadedBaseTransformsRef = useRef<Map<string, {
+    position: Vector3;
+    rotation: Vector3;
+    rotationQuaternion: Quaternion | null;
+    scaling: Vector3;
+  }>>(new Map());
   // Subset of loadedModelMeshesRef.current that occlusion queries were actually enabled on
   // (see the occlusion-culling loop below) - tracked separately so the fast-rotation guard
   // effect further down doesn't need to re-filter the whole mesh list every time it runs.
@@ -4458,10 +4522,7 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
       pushUndo({
         kind: 'transform',
         mesh,
-        position: mesh.position.clone(),
-        rotationQuaternion: mesh.rotationQuaternion ? mesh.rotationQuaternion.clone() : null,
-        rotation: mesh.rotation.clone(),
-        scaling: mesh.scaling.clone(),
+        ...captureTransformState(mesh),
       });
     };
 

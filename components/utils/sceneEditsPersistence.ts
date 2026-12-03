@@ -1,4 +1,4 @@
-import { AbstractMesh } from '@babylonjs/core';
+import { AbstractMesh, Quaternion } from '@babylonjs/core';
 import { supabase, projectId } from '../../supabase/client';
 
 const functionsBaseUrl = `https://${projectId}.supabase.co/functions/v1/make-server-cf230d31`;
@@ -11,12 +11,26 @@ interface SavedMaterialEdit {
   alpha: number;
 }
 
-interface SavedMeshEdit {
+interface SavedMeshTransform {
   position: { x: number; y: number; z: number };
   rotation: { x: number; y: number; z: number };
   scaling: { x: number; y: number; z: number };
-  material?: SavedMaterialEdit;
+  // glTF/GLB (the app's real-model path) stores orientation as a quaternion and leaves
+  // mesh.rotation stale, so a record that only kept the Euler angles dropped a rotation
+  // edit on the next load. Optional: older records and meshes that use mesh.rotation
+  // don't have one.
+  rotationQuaternion?: { x: number; y: number; z: number; w: number } | null;
 }
+
+// Every field is optional because entries are now merged field-by-field: a material-only
+// save must never carry a transform, and a transform-only entry keeps whatever material
+// colour an earlier save recorded for the same mesh (see BabylonWorkspace's
+// scheduleAutoSave, which merges this map onto the previously saved one instead of
+// replacing it with a fresh snapshot of whatever the scene happened to look like at that
+// instant).
+type SavedMeshEdit = Partial<SavedMeshTransform> & {
+  material?: SavedMaterialEdit;
+};
 
 export interface SavedHomeView {
   alpha: number;
@@ -178,47 +192,93 @@ export interface SceneEditsData {
   features?: SavedFeatureState;
 }
 
+// Counts how many loaded meshes share each name. A real export (Revit/SketchUp/Blender -
+// the formats this app actually receives) is NOT required to have unique mesh names, and
+// this record is keyed by name because that's the only identifier that survives a re-export.
+// Everything transform-related below refuses to touch a name that maps to more than one
+// mesh: one saved entry would have to be written to several different meshes that started
+// at different positions, which is exactly how a model ends up with its pieces scattered
+// apart after a reload.
+function countMeshNames(meshes: AbstractMesh[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  meshes.forEach((mesh) => {
+    if (!mesh.name) return;
+    counts.set(mesh.name, (counts.get(mesh.name) ?? 0) + 1);
+  });
+  return counts;
+}
+
+function isFiniteVec3(v: { x: number; y: number; z: number } | undefined): boolean {
+  return !!v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
+
 // Real model meshes only - loadedModelMeshesRef (BabylonWorkspace.tsx) already scopes this
 // to exactly what the current load actually added, so no separate ground/helper-name
 // exclusion pattern is needed here the way AR placement (XRManager.getPlaceableMeshes) or
 // the desktop Scale panel need one.
-export function captureSceneEdits(meshes: AbstractMesh[]): SceneEditsData {
+//
+// onlyTransformNames: when passed, transforms are captured ONLY for those meshes - the ones
+// the user explicitly moved/rotated/scaled/mirrored in this session. This is the fix for a
+// model that "suddenly moved and its meshes came apart": this function used to snapshot
+// EVERY loaded mesh's current position/rotation/scaling at whatever instant a save happened
+// to fire (any edit - including a material change - schedules one), so a transient state
+// (a mesh re-selected for editing, a placement/VR root, a mid-load or mid-merge frame) got
+// written to storage as if it were a deliberate edit and then force-reapplied on every
+// later load, making the damage permanent. Material colours are still captured for every
+// mesh; only transforms are restricted to real edits.
+export function captureSceneEdits(meshes: AbstractMesh[], onlyTransformNames?: Iterable<string>): SceneEditsData {
   const result: SceneEditsData = { meshes: {} };
+  const nameCounts = countMeshNames(meshes);
+  const transformFilter = onlyTransformNames ? new Set(onlyTransformNames) : null;
   meshes.forEach((mesh) => {
     if (!mesh.name) return;
     const material = mesh.material as any;
     const colorProperty: 'albedoColor' | 'diffuseColor' | null =
       material && 'albedoColor' in material ? 'albedoColor' : material && 'diffuseColor' in material ? 'diffuseColor' : null;
 
-    const entry: SavedMeshEdit = {
-      position: { x: mesh.position.x, y: mesh.position.y, z: mesh.position.z },
-      rotation: { x: mesh.rotation.x, y: mesh.rotation.y, z: mesh.rotation.z },
-      scaling: { x: mesh.scaling.x, y: mesh.scaling.y, z: mesh.scaling.z },
-    };
+    const entry: SavedMeshEdit = {};
+    const captureTransform = (nameCounts.get(mesh.name) ?? 0) === 1 && (!transformFilter || transformFilter.has(mesh.name));
+    if (captureTransform) {
+      entry.position = { x: mesh.position.x, y: mesh.position.y, z: mesh.position.z };
+      entry.rotation = { x: mesh.rotation.x, y: mesh.rotation.y, z: mesh.rotation.z };
+      entry.scaling = { x: mesh.scaling.x, y: mesh.scaling.y, z: mesh.scaling.z };
+      if (mesh.rotationQuaternion) {
+        const q = mesh.rotationQuaternion;
+        entry.rotationQuaternion = { x: q.x, y: q.y, z: q.z, w: q.w };
+      }
+    }
     if (colorProperty && material[colorProperty]) {
       const c = material[colorProperty];
       entry.material = { colorProperty, r: c.r, g: c.g, b: c.b, alpha: material.alpha ?? 1 };
     }
-    // A mesh can share a name with others in the same model (glTF doesn't guarantee
-    // uniqueness) - later entries for the same name overwrite earlier ones here, and
-    // applySceneEdits() below applies one saved entry to every mesh sharing that name, so
-    // meshes with a duplicate name are only correctly restored if their edits matched.
-    // Acceptable trade-off: real-world duplicate-named meshes are rare, and the
-    // alternative (positional/index-based keys) breaks the moment the source file's mesh
-    // order changes between exports.
-    result.meshes[mesh.name] = entry;
+    if (entry.position || entry.material) result.meshes[mesh.name] = entry;
   });
   return result;
 }
 
 export function applySceneEdits(meshes: AbstractMesh[], data: SceneEditsData | null | undefined): void {
   if (!data?.meshes) return;
+  const nameCounts = countMeshNames(meshes);
   meshes.forEach((mesh) => {
     const entry = data.meshes[mesh.name];
     if (!entry) return;
-    mesh.position.set(entry.position.x, entry.position.y, entry.position.z);
-    mesh.rotation.set(entry.rotation.x, entry.rotation.y, entry.rotation.z);
-    mesh.scaling.set(entry.scaling.x, entry.scaling.y, entry.scaling.z);
+    // See countMeshNames: a name shared by several meshes can't be restored safely, so its
+    // saved transform is ignored rather than copied onto every mesh that happens to use it.
+    if (entry.position && entry.rotation && entry.scaling && (nameCounts.get(mesh.name) ?? 0) === 1
+      && isFiniteVec3(entry.position) && isFiniteVec3(entry.rotation) && isFiniteVec3(entry.scaling)) {
+      mesh.position.set(entry.position.x, entry.position.y, entry.position.z);
+      if (entry.rotationQuaternion && Number.isFinite(entry.rotationQuaternion.w)) {
+        mesh.rotationQuaternion = new Quaternion(
+          entry.rotationQuaternion.x,
+          entry.rotationQuaternion.y,
+          entry.rotationQuaternion.z,
+          entry.rotationQuaternion.w
+        );
+      } else {
+        mesh.rotation.set(entry.rotation.x, entry.rotation.y, entry.rotation.z);
+      }
+      mesh.scaling.set(entry.scaling.x, entry.scaling.y, entry.scaling.z);
+    }
     if (entry.material && mesh.material) {
       const material = mesh.material as any;
       if (entry.material.colorProperty in material) {
@@ -230,6 +290,17 @@ export function applySceneEdits(meshes: AbstractMesh[], data: SceneEditsData | n
       }
     }
   });
+}
+
+// Drops every saved transform, keeping the material colours - used by the workspace's
+// Reset to put a model whose pieces have drifted apart back to how the file was built (and
+// to clear the bad record so it can't come back on the next reload).
+export function stripMeshTransforms(meshes: Record<string, SavedMeshEdit> | undefined): Record<string, SavedMeshEdit> {
+  const result: Record<string, SavedMeshEdit> = {};
+  Object.entries(meshes ?? {}).forEach(([name, entry]) => {
+    if (entry?.material) result[name] = { material: entry.material };
+  });
+  return result;
 }
 
 async function getAccessToken(): Promise<string | null> {
