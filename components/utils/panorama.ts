@@ -1,10 +1,12 @@
-import { Engine, FreeCamera, Scene, Tools, Vector3, type Camera } from '@babylonjs/core';
-// Side-effect import: patches the real implementation onto
-// Tools.CreateScreenshotUsingRenderTargetAsync, which is otherwise a stub that always throws
-// (same fix BeforeAfterPanel.tsx/DesignReportPanel.tsx already carry). Without it, capturing
-// a 360 view only worked if one of those panels happened to be loaded first in the same
-// browser session - opened on its own, every face render failed before it started.
-import '@babylonjs/core/Misc/screenshotTools';
+import {
+  Engine,
+  FreeCamera,
+  RenderTargetTexture,
+  Scene,
+  Texture,
+  Vector3,
+  type Camera,
+} from '@babylonjs/core';
 
 /**
  * 360° tour viewpoints.
@@ -142,6 +144,56 @@ export function faceSizesKb(faces: string[]): number[] {
 }
 
 /**
+ * Faces are rendered into an off-screen target by hand and read straight back.
+ *
+ * This used to go through Tools.CreateScreenshotUsingRenderTargetAsync, which only finishes
+ * inside the engine's frame loop: it waits on engine.onEndFrameObservable. That loop stops
+ * while the browser window is not focused, and the helper's readiness retry hands over as
+ * soon as its check passes, so the promise never settled - the panel sat on "Capturing six
+ * faces..." and no face was ever produced ("it captures but nothing ever appears").
+ * Rendering the target directly has no frame-loop dependency: render, read, repeat.
+ */
+const FACE_RENDER_TIMEOUT_MS = 10_000;
+
+async function waitForFaceReady(camera: FreeCamera): Promise<void> {
+  const deadline = Date.now() + FACE_RENDER_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    // Only the camera is checked here: renderTarget.isReadyForRendering() runs a whole
+    // prepare/init/finish cycle of its own, and doing that before rendering left the target
+    // cleared instead of drawn (verified in a headless test: with the check, every face came
+    // back empty; without it, all six faces render).
+    if (camera.isReady(true)) return;
+    await new Promise((resolve) => setTimeout(resolve, 16));
+  }
+  throw new Error('A 360 face took too long to render - try again once the model has finished loading');
+}
+
+/** Pixel buffer -> JPEG face. WebGL hands pixels back bottom row first, so rows are flipped. */
+function encodeFace(pixels: Uint8Array, size: number): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('This browser cannot encode the captured faces');
+  const image = context.createImageData(size, size);
+  const rowBytes = size * 4;
+  for (let row = 0; row < size; row++) {
+    image.data.set(
+      pixels.subarray((size - 1 - row) * rowBytes, (size - row) * rowBytes),
+      row * rowBytes,
+    );
+  }
+  // A render target's alpha can come back as 0; a JPEG has no alpha channel, so those
+  // pixels would encode as solid black (six pitch-black faces - "captured but nothing
+  // shows"). The faces are opaque images, so make every pixel opaque.
+  for (let index = 3; index < image.data.length; index += 4) {
+    image.data[index] = 255;
+  }
+  context.putImageData(image, 0, 0);
+  return canvas.toDataURL('image/jpeg', 0.62);
+}
+
+/**
  * Renders the scene from one spot into six cube faces. Uses a throwaway FreeCamera with
  * exactly 90° FOV so the faces stitch without gaps, and leaves the viewer's own camera
  * untouched.
@@ -165,22 +217,37 @@ export async function capturePanorama(
   camera.maxZ = maxZ;
   camera.inputs.clear();
 
+  // The engine is only kept in the signature for callers that already hold it; the faces
+  // are rendered through the scene's own off-screen target, so it is not needed here.
+  void engine;
+
+  // Options object, not positional arguments: the sixth positional parameter is the pixel
+  // DATA TYPE, so passing the sampling mode there made a half-float target whose read-back
+  // bytes were meaningless (six identical, near-black faces).
+  const rtt = new RenderTargetTexture('__pano_capture__', { width: size, height: size }, scene, {
+    generateMipMaps: false,
+    samplingMode: Texture.BILINEAR_SAMPLINGMODE,
+  });
+  rtt.activeCamera = camera;
+  rtt.renderList = scene.meshes.slice();
+
   const rawFaces: string[] = [];
   try {
+    await waitForFaceReady(camera);
     for (const rotation of FACE_ROTATIONS) {
       camera.rotation.set(rotation.pitch, rotation.yaw, 0);
-      // Screenshot uses the engine's render target path, so post-processing (and the
-      // skybox/IBL) are included exactly as the client sees them in the workspace.
-      const face = await Tools.CreateScreenshotUsingRenderTargetAsync(
-        engine,
-        camera,
-        { width: size, height: size },
-        'image/jpeg',
-        0.62,
+      camera.getViewMatrix(true);
+      scene.incrementRenderId();
+      scene.resetCachedMaterial();
+      rtt.render();
+      const pixels = await rtt.readPixels(0, 0, null, false);
+      if (!pixels) throw new Error('The renderer returned an empty 360 face');
+      rawFaces.push(
+        encodeFace(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), size),
       );
-      rawFaces.push(face);
     }
   } finally {
+    rtt.dispose();
     camera.dispose();
   }
 
