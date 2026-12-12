@@ -1763,10 +1763,23 @@ export class XRManager {
     rotateRow.appendChild(tapButton('⇋', 'Mirror', () => this.mirrorPlacedModel()));
     rotateRow.appendChild(smallButton('⟳', 'Rotate right (hold)', () => this.rotatePlacedModel(ROTATE_STEP)));
 
+    // Height pair, next to the move cross: the cross only moves the model across the
+    // floor, so without these the model could never be lifted out of the floor or
+    // brought back down onto it.
+    const heightColumn = document.createElement('div');
+    heightColumn.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;';
+    const upBtn = smallButton('Up', 'Raise the model (hold)', () => this.raisePlacedModel(MOVE_STEP));
+    upBtn.style.fontSize = '14px';
+    const downBtn = smallButton('Down', 'Lower the model (hold)', () => this.raisePlacedModel(-MOVE_STEP));
+    downBtn.style.fontSize = '14px';
+    heightColumn.appendChild(upBtn);
+    heightColumn.appendChild(downBtn);
+
     // Bottom-left thumb zone: repositioning the model.
     const leftCluster = document.createElement('div');
-    leftCluster.style.cssText = 'position:absolute;left:max(16px,env(safe-area-inset-left));bottom:max(20px,env(safe-area-inset-bottom));pointer-events:none;';
+    leftCluster.style.cssText = 'position:absolute;left:max(16px,env(safe-area-inset-left));bottom:max(20px,env(safe-area-inset-bottom));display:flex;align-items:flex-end;gap:10px;pointer-events:none;';
     leftCluster.appendChild(moveDpad);
+    leftCluster.appendChild(heightColumn);
 
     // Bottom-right thumb zone: orientation (rotate/mirror) above size (scale), grouped
     // together since both are "adjust the model" actions, separate from repositioning.
@@ -2428,6 +2441,9 @@ export class XRManager {
     row([['Re-place', () => this.beginARReposition()], ['1:1 size', () => this.resetPlacedModelScale()]]);
     row([['- Smaller', () => this.scalePlacedModel(1 / 1.15)], ['+ Bigger', () => this.scalePlacedModel(1.15)]]);
     row([['Rotate L', () => this.rotatePlacedModel(-Math.PI / 12)], ['Rotate R', () => this.rotatePlacedModel(Math.PI / 12)]]);
+    // Same up/down the phone overlay got - the stick only moves the model across the
+    // floor, so a headset AR session had no way to lift the model or drop it back down.
+    row([['Lower', () => this.raisePlacedModel(-0.2)], ['Raise', () => this.raisePlacedModel(0.2)]]);
     row([['Mirror', () => this.mirrorPlacedModel()], ['Exit AR', () => { void this.exitXR(); }, 'danger']]);
     text('Left stick: move  -  Right stick: rotate / scale\nTrigger: place  -  A: re-place  -  B: 1:1  -  Y: hide panel', 18, 86, 'rgba(190, 216, 240, 0.55)');
 
@@ -2556,6 +2572,15 @@ export class XRManager {
     right.y = 0;
     right.normalize();
     root.position.addInPlace(forward.scale(forwardDelta)).addInPlace(right.scale(rightDelta));
+  }
+
+  // Straight up/down. The move buttons only ever work on the floor plane (nudgePlacedModel
+  // zeroes Y), so a model that ended up half sunk into the floor, or floating above it,
+  // had no way to be corrected at all in AR. deltaMeters is small so a press-and-hold
+  // button reads as a smooth lift/lower, exactly like the other nudge buttons.
+  raisePlacedModel(deltaMeters: number): void {
+    const root = this.ensurePlacementRoot();
+    root.position.y += deltaMeters;
   }
 
   // Fine manual rotation (around the vertical/up axis only - architectural placement
