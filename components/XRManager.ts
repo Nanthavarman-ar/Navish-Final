@@ -1874,15 +1874,19 @@ export class XRManager {
       if (performance.now() < this.suppressSelectUntil) return;
       // A trigger press on the wrist panel's buttons is also a session 'select'.
       if (this.isPointingAtARPanel()) return;
-      if (!this.lastHitPose) return;
       // Once placed, further taps are ignored unless requestReposition() was explicitly
       // called - see the field comment on placementLocked for why: without this, ANY tap
       // for the rest of the session (walking around, trying to zoom, anything) silently
       // relocated and re-faced the model again.
       const alreadyPlaced = this.placementRoot && !this.placementRoot.isDisposed();
       if (alreadyPlaced && this.placementLocked) return;
+      // A trigger press with no hit-test result used to do nothing at all, which reads as
+      // "placing the model doesn't work". Fall back to where the controller's laser meets
+      // the floor plane, so the trigger always places the model where it is pointed.
+      const hit = this.lastHitPose ?? this.controllerFloorHit();
+      if (!hit) return;
       const root = this.getOrCreatePlacementRoot();
-      root.position.copyFrom(this.lastHitPose.position);
+      root.position.copyFrom(hit.position);
       // The hit-test surface's own rotationQuaternion (previously applied directly) only
       // meaningfully encodes the plane's UP direction for a flat floor - its heading/yaw
       // is an implementation-arbitrary convention, not "which way should this model
@@ -1927,6 +1931,29 @@ export class XRManager {
     } catch (error) {
       console.warn('[XRManager] Could not auto-place the model for AR:', error);
     }
+  }
+
+  // Where the controller's laser meets the floor plane, used when the hit test has no
+  // result for this frame (no plane found yet, or a device without hit testing). The
+  // floor height comes from the same tracked camera height the rest of AR uses.
+  private controllerFloorHit(): { position: Vector3; rotationQuaternion: Quaternion } | null {
+    if (!this.xrExperience || !this.xrCamera) return null;
+    const floorY = this.xrCamera.position.y - this.xrCamera.realWorldHeight;
+    const ray = new Ray(Vector3.Zero(), Vector3.Down(), 1);
+    for (const controller of this.xrExperience.input.controllers) {
+      if (controller.inputSource.targetRayMode !== 'tracked-pointer') continue;
+      controller.getWorldPointerRayToRef(ray);
+      const dir = ray.direction;
+      // Pointing level or up: there is no floor ahead to place on.
+      if (dir.y > -0.05) return null;
+      const distance = (floorY - ray.origin.y) / dir.y;
+      if (!Number.isFinite(distance) || distance < 0.3 || distance > 10) return null;
+      return {
+        position: ray.origin.add(dir.scale(distance)),
+        rotationQuaternion: Quaternion.Identity()
+      };
+    }
+    return null;
   }
 
   // See the field comments above for why this listens at the document level instead of
@@ -2314,12 +2341,17 @@ export class XRManager {
       // some device must not take those down with it (same policy as the VR menu).
       if (!this.arPanelMesh) {
         try {
-          this.createARPanel();
+          this.createARPanel(controller);
         } catch (error) {
           console.warn('[XRManager] Could not create the AR wrist panel:', error);
         }
       }
-      if (controller.inputSource.handedness === 'left' && this.arPanelMesh) this.positionVRMenu(this.arPanelMesh, controller);
+      if (controller.inputSource.handedness === 'left' && this.arPanelMesh) {
+        // A panel created on the right hand starts out floating; mount it on the left
+        // wrist (and make sure it is visible) as soon as the left hand reports in.
+        this.arPanelMesh.setEnabled(true);
+        this.positionVRMenu(this.arPanelMesh, controller);
+      }
       const bind = (mc: any) => {
         if (controller.inputSource.handedness === 'right') {
           bindButton(mc, 'a-button', () => this.beginARReposition());
@@ -2394,11 +2426,26 @@ export class XRManager {
   // Wrist panel (left controller, same placement as the VR feature menu) with the same
   // actions as the phone overlay - clickable with the controller laser + trigger - and a
   // reminder of the stick/button mapping.
-  private createARPanel(): void {
-    const plane = MeshBuilder.CreatePlane('xr_ar_panel', { width: 0.36, height: 0.42 }, this.scene);
+  private createARPanel(controller?: WebXRInputSource): void {
+    const plane = MeshBuilder.CreatePlane('xr_ar_panel', { width: 0.28, height: 0.34 }, this.scene);
     plane.isPickable = true;
     plane.renderingGroupId = 1;
-    this.positionVRMenu(plane);
+    this.positionVRMenu(plane, controller);
+    // Without a wrist to mount on, positionVRMenu leaves the card floating mid-view -
+    // right over the model and the placement reticle, which is what made it read as a tab
+    // stuck in front of the face. Keep the fallback low and to the left instead, out of
+    // the way of both the view and the right-controller laser.
+    if (!plane.parent) {
+      const camera = this.xrCamera ?? (this.scene.activeCamera as any);
+      if (camera?.position && typeof camera.getForwardRay === 'function') {
+        const forward = camera.getForwardRay().direction;
+        plane.position.copyFrom(camera.position.add(forward.scale(0.55)));
+        plane.position.y -= 0.3;
+        plane.position.addInPlace(camera.getDirection(Vector3.Right()).scale(-0.22));
+        plane.lookAt(camera.position);
+        plane.rotation.y += Math.PI;
+      }
+    }
 
     const adt = AdvancedDynamicTexture.CreateForMesh(plane, 680, 800);
     const card = this.createXRPanelCard(adt);
