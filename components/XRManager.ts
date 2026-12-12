@@ -484,7 +484,13 @@ export class XRManager {
   // border colour and the label colour stay independent (Babylon's own button text uses
   // the same `color` property as its outline, which forced a grey label onto a cyan
   // border before).
-  private createXRActionButton(id: string, label: string, onPress: () => void, accent: 'cyan' | 'danger' = 'cyan'): Button {
+  private createXRActionButton(
+    id: string,
+    label: string,
+    onPress: () => void,
+    accent: 'cyan' | 'danger' = 'cyan',
+    onHold?: () => void,
+  ): Button {
     const button = Button.CreateSimpleButton(id, '');
     button.height = '76px';
     button.cornerRadius = 16;
@@ -499,6 +505,36 @@ export class XRManager {
     text.fontSize = 21;
     text.textWrapping = true;
     button.addControl(text);
+
+    if (onHold) {
+      // Hold-to-repeat, the same interaction the phone overlay's arrows and Up/Down
+      // buttons use: stepping a model by one fixed hop per trigger pull is tedious in a
+      // headset too. Down steps once and keeps stepping every 120 ms; release stops.
+      let timer: ReturnType<typeof setInterval> | null = null;
+      const stop = () => {
+        if (timer !== null) {
+          clearInterval(timer);
+          timer = null;
+        }
+      };
+      button.onPointerDownObservable.add(() => {
+        if (timer !== null) return;
+        onHold();
+        timer = setInterval(onHold, 120);
+      });
+      button.onPointerUpObservable.add(stop);
+      button.onDisposeObservable.add(stop);
+      // Leaving the button (or the panel being hidden) must stop the repeat too, or it
+      // would keep moving the model with the laser pointing somewhere else.
+      button.onPointerEnterObservable.add(() => {
+        button.background = accent === 'danger' ? 'rgba(255, 77, 79, 0.3)' : 'rgba(56, 189, 248, 0.26)';
+      });
+      button.onPointerOutObservable.add(() => {
+        stop();
+        button.background = base;
+      });
+      return button;
+    }
 
     button.onPointerUpObservable.add(onPress);
     button.onPointerEnterObservable.add(() => {
@@ -2464,17 +2500,24 @@ export class XRManager {
     // Scale readout as a chip: the accent number is what people look for first here.
     this.arPanelScaleText = text(`Scale ${Math.round(this.placementScale * 100)}%`, 26, 44, '#7dd3fc');
 
-    const row = (items: Array<[string, () => void, ('cyan' | 'danger')?]>) => {
+    const row = (items: Array<[string, () => void, ('cyan' | 'danger')?, (() => void)?]>) => {
       const r = new StackPanel();
       r.isVertical = false;
       r.height = '88px';
       r.spacing = 10;
-      items.forEach(([label, action, accent]) => {
-        const b = this.createXRActionButton(`xrAr_${label}`, label, () => {
-          // The same trigger press is also a session 'select' - don't let it place.
+      items.forEach(([label, action, accent, hold]) => {
+        // The same trigger press is also a session 'select' - don't let it place.
+        const guard = (fn: () => void) => () => {
           this.suppressSelectUntil = performance.now() + 400;
-          action();
-        }, accent);
+          fn();
+        };
+        const b = this.createXRActionButton(
+          `xrAr_${label}`,
+          label,
+          guard(action),
+          accent,
+          hold ? guard(hold) : undefined,
+        );
         b.width = `${Math.floor(560 / items.length) - 10}px`;
         r.addControl(b);
       });
@@ -2485,7 +2528,14 @@ export class XRManager {
     row([['Rotate L', () => this.rotatePlacedModel(-Math.PI / 12)], ['Rotate R', () => this.rotatePlacedModel(Math.PI / 12)]]);
     // Same up/down the phone overlay got - the stick only moves the model across the
     // floor, so a headset AR session had no way to lift the model or drop it back down.
-    row([['Lower', () => this.raisePlacedModel(-0.2)], ['Raise', () => this.raisePlacedModel(0.2)]]);
+    // Now hold-to-repeat as well, matching the phone's Up/Down buttons: a single tap still
+    // steps it by a visible 0.2 m, holding creeps it smoothly instead of needing many
+    // separate trigger pulls.
+    const HEIGHT_STEP = 0.03;
+    row([
+      ['Lower', () => this.raisePlacedModel(-0.2), undefined, () => this.raisePlacedModel(-HEIGHT_STEP)],
+      ['Raise', () => this.raisePlacedModel(0.2), undefined, () => this.raisePlacedModel(HEIGHT_STEP)],
+    ]);
     row([['Mirror', () => this.mirrorPlacedModel()], ['Exit AR', () => { void this.exitXR(); }, 'danger']]);
     text('Left stick: move  -  Right stick: rotate / scale\nTrigger: place  -  A: re-place  -  B: 1:1  -  Y: hide panel', 18, 86, 'rgba(190, 216, 240, 0.55)');
 
