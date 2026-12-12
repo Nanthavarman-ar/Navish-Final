@@ -109,15 +109,18 @@ export class ErrorBoundary extends Component<Props, State> {
               </button>
             </div>
 
-            {/* Error Details (Development Only) */}
-            {process.env.NODE_ENV === 'development' && this.state.error && (
-              <details className="mt-6 text-left">
+            {/* Always shown: the message is the only clue what actually crashed.
+                It used to be development-only, so a real crash on a device that is
+                awkward to attach a console to (a VR headset's browser) showed just
+                "Something went wrong" with no way to report the cause. */}
+            {this.state.error && (
+              <details className="mt-6 text-left" open>
                 <summary className="cursor-pointer text-sm text-gray-400 hover:text-gray-300">
-                  Error Details (Development)
+                  Error Details
                 </summary>
                 <div className="mt-2 p-4 bg-gray-700 rounded text-xs font-mono text-red-300 overflow-auto max-h-40">
                   <div className="mb-2 font-bold">Error:</div>
-                  <div className="mb-4">{this.state.error.toString()}</div>
+                  <div className="mb-4 break-words">{this.state.error.message || this.state.error.toString()}</div>
 
                   {this.state.errorInfo && (
                     <>
