@@ -265,16 +265,26 @@ const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     };
 
     recognitionRef.current = rec;
-    synthRef.current = window.speechSynthesis;
+    synthRef.current = window.speechSynthesis ?? null;
 
     const loadVoices = () => {
-      const voices = window.speechSynthesis.getVoices();
+      const synth = synthRef.current;
+      // Some browsers (Meta Quest Browser among them) keep the speechSynthesis
+      // property on window but leave its value undefined, so calling getVoices() on
+      // it threw and crashed the whole workspace. A missing synth only means "no
+      // text-to-speech here", never a reason to fail the page.
+      if (!synth || typeof synth.getVoices !== 'function') return;
+      const voices = synth.getVoices();
       if (voices.length > 0) {
         femaleVoiceRef.current = pickFemaleVoice(voices, settings.language);
       }
     };
     loadVoices();
-    window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
+    try {
+      synthRef.current?.addEventListener?.('voiceschanged', loadVoices);
+    } catch (_e) {
+      // no voiceschanged support - loadVoices() above already ran once
+    }
 
     return () => {
       userStoppedRef.current = true;
@@ -284,7 +294,11 @@ const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         // ignore abort errors during cleanup
       }
       recognitionRef.current = null;
-      window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
+      try {
+        synthRef.current?.removeEventListener?.('voiceschanged', loadVoices);
+      } catch (_e) {
+        // ignore cleanup errors
+      }
     };
   }, []);
 
@@ -826,7 +840,7 @@ const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     // (including ones that genuinely worked, like toggling Measurement) looked like it
     // silently did nothing. A toast makes success/failure visible regardless of audio.
     showToast.info(text.length > 120 ? text.slice(0, 117) + '...' : text);
-    if (!isMuted && synthRef.current) {
+    if (!isMuted && synthRef.current && typeof SpeechSynthesisUtterance !== 'undefined') {
       // Without this, a second command spoken before the first reply finished
       // playing just queued behind it instead of interrupting - the spoken
       // response fell further and further behind what was actually happening in

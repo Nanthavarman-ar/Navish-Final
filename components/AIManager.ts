@@ -53,6 +53,15 @@ interface SpeechRecognitionAlternative {
   readonly confidence: number;
 }
 
+// Some browsers keep window.speechSynthesis as a property but leave it undefined (Meta
+// Quest Browser does this), so `'speechSynthesis' in window` alone returned true and the
+// following getVoices() threw, taking the whole page down. Always go through this instead.
+function getSpeechSynthesisSafe(): SpeechSynthesis | null {
+  if (typeof window === 'undefined') return null;
+  const synth = (window as any).speechSynthesis as SpeechSynthesis | undefined | null;
+  return synth && typeof synth.getVoices === 'function' ? synth : null;
+}
+
 export class AIManager {
   private scene: Scene | null = null;
   private canvas: HTMLCanvasElement | null = null;
@@ -72,16 +81,17 @@ export class AIManager {
 
     // Load a female voice for TTS once the browser's voice list is available. Chrome in
     // particular returns an empty list from getVoices() until 'voiceschanged' fires.
-    if ('speechSynthesis' in window) {
+    const synth = getSpeechSynthesisSafe();
+    if (synth) {
       const loadVoice = () => {
-        const voices = window.speechSynthesis.getVoices();
+        const voices = synth.getVoices();
         if (voices.length > 0) {
           this.femaleVoice = AIManager.pickFemaleVoice(voices, this.currentLanguage);
         }
       };
       this.loadVoiceHandler = loadVoice;
       loadVoice();
-      window.speechSynthesis.addEventListener('voiceschanged', loadVoice);
+      synth.addEventListener('voiceschanged', loadVoice);
     }
 
     // Initialize Speech Recognition
@@ -295,8 +305,9 @@ export class AIManager {
     if (this.recognition) {
       this.recognition!.lang = language;
     }
-    if ('speechSynthesis' in window) {
-      const voices = window.speechSynthesis.getVoices();
+    const synth = getSpeechSynthesisSafe();
+    if (synth) {
+      const voices = synth.getVoices();
       if (voices.length > 0) {
         this.femaleVoice = AIManager.pickFemaleVoice(voices, language);
       }
@@ -316,7 +327,8 @@ export class AIManager {
 
   // TTS Feedback
   public speak(text: string): void {
-    if ('speechSynthesis' in window) {
+    const synth = getSpeechSynthesisSafe();
+    if (synth && typeof SpeechSynthesisUtterance !== 'undefined') {
       const utterance = new SpeechSynthesisUtterance(text);
       if (this.femaleVoice) {
         utterance.voice = this.femaleVoice;
@@ -324,7 +336,7 @@ export class AIManager {
       utterance.lang = this.currentLanguage;
       utterance.rate = 1.2;
       utterance.pitch = 1;
-      speechSynthesis.speak(utterance);
+      synth.speak(utterance);
     } else {
       console.log('TTS not supported:', text);
     }
@@ -384,8 +396,9 @@ export class AIManager {
   // Dispose
   public dispose(): void {
     this.stopVoiceListening();
-    if (this.loadVoiceHandler && 'speechSynthesis' in window) {
-      window.speechSynthesis.removeEventListener('voiceschanged', this.loadVoiceHandler);
+    const synth = getSpeechSynthesisSafe();
+    if (this.loadVoiceHandler && synth) {
+      synth.removeEventListener('voiceschanged', this.loadVoiceHandler);
       this.loadVoiceHandler = null;
     }
     if (this.scene) {
