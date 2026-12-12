@@ -1548,6 +1548,19 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
     return () => window.removeEventListener('naviz:voiceAssistantClosed', handler);
   }, [disableFeature]);
 
+  // XRManager dispatches this when a VR/AR session ends, including the exits that never go
+  // through the toolbar button (the panel's Exit AR button, hold-squeeze, the headset's
+  // own exit gesture). Without it the VR/AR buttons stayed lit as "on" after the session
+  // and had to be pressed a second time to switch them off.
+  useEffect(() => {
+    const handler = () => {
+      disableFeature('showVR');
+      disableFeature('showAR');
+    };
+    window.addEventListener('naviz:xrSessionEnded', handler);
+    return () => window.removeEventListener('naviz:xrSessionEnded', handler);
+  }, [disableFeature]);
+
   // Define workspaceState object to group relevant state variables for usage in render functions
   const workspaceState = {
     topBarVisible,

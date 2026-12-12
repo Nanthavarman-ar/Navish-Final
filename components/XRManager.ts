@@ -2845,6 +2845,13 @@ export class XRManager {
     }
   }
 
+  // Lets the surrounding UI (BabylonWorkspace) know the session is over, whoever ended it.
+  // See the call sites in exitXR() and the NOT_IN_XR state handler.
+  private notifyXRSessionEnded(): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('naviz:xrSessionEnded'));
+  }
+
   // Exit XR mode
   async exitXR(): Promise<void> {
     if (!this.xrExperience) {
@@ -2911,6 +2918,12 @@ export class XRManager {
       this.currentSessionMode = 'none';
     }
 
+    // Tell the workspace the session is over so its VR/AR toggle goes back to off. Exiting
+    // from inside the headset (the panel's Exit AR button, the hold-squeeze gesture, the
+    // headset's own exit) never went through the toolbar button, so the button kept
+    // showing the mode as on and had to be pressed a second time to turn it off.
+    this.notifyXRSessionEnded();
+
     console.log('Exited XR mode');
   }
 
@@ -2926,6 +2939,7 @@ export class XRManager {
     this.xrExperience.baseExperience.onStateChangedObservable.add((state) => {
       if (state === WebXRState.NOT_IN_XR) {
         this.restorePreXRQuality();
+        this.notifyXRSessionEnded();
         // A session can also end without exitXR() running (phone back gesture, browser tab
         // switch, OS-level exit) - the building still has to go back to its authored spot
         // rather than being left stranded at the AR placement.
