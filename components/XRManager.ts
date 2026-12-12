@@ -1887,15 +1887,10 @@ export class XRManager {
       if (!hit) return;
       const root = this.getOrCreatePlacementRoot();
       root.position.copyFrom(hit.position);
-      // The hit-test surface's own rotationQuaternion (previously applied directly) only
-      // meaningfully encodes the plane's UP direction for a flat floor - its heading/yaw
-      // is an implementation-arbitrary convention, not "which way should this model
-      // face". Using it as-is made a freshly-tapped placement face a seemingly random
-      // direction each time, including facing away from whoever just tapped it ("back
-      // side thaan place aaguthu"). Facing the model toward wherever the user was
-      // standing when they tapped is the one deterministic, sensible default - the
-      // Rotate buttons already let them dial in the exact heading afterward.
-      this.faceCameraAtPlacement(root);
+      // Turns the model to match the surface the controller points at: a floor keeps it
+      // facing the user, a wall turns it so it sits against that wall. See
+      // alignPlacementToSurface for why the hit pose's own yaw is not used.
+      this.alignPlacementToSurface(root);
       this.placementLocked = true;
       this.updateScaleReadout();
       if (this.reticle) this.reticle.isVisible = false;
@@ -2526,6 +2521,53 @@ export class XRManager {
     this.suppressSelectUntil = performance.now() + 400;
     this.showAROverlayHint('Point at the floor and tap where the model should go', 4000);
     if (this.arPanelScaleText) this.arPanelScaleText.text = 'Aim at the floor, pull the trigger to place';
+  }
+
+  // The right (or any tracked-pointer) controller's laser, in world space. Null when a
+  // session has no controller - a phone AR session, for example.
+  private pointingRay(out = new Ray(Vector3.Zero(), Vector3.Down(), 1)): Ray | null {
+    if (!this.xrExperience) return null;
+    for (const controller of this.xrExperience.input.controllers) {
+      if (controller.inputSource.targetRayMode !== 'tracked-pointer') continue;
+      controller.getWorldPointerRayToRef(out);
+      return out;
+    }
+    return null;
+  }
+
+  // Turns a just-placed model to match the surface the pointer is on. Pointing down at the
+  // floor keeps the old behaviour: upright, facing the user. Pointing at a wall turns the
+  // model so its front faces out of that wall and its back sits flat on it - what
+  // "place the design on this wall" means. The surface is read from the pointer ray
+  // itself (the wall's normal is the opposite of the ray) instead of the hit pose's yaw,
+  // whose convention differs between browsers and produced random headings.
+  private alignPlacementToSurface(root: TransformNode): void {
+    const ray = this.pointingRay();
+    // Mostly downward, or no controller at all: treat it as a floor placement.
+    if (!ray || ray.direction.y < -0.6) {
+      this.faceCameraAtPlacement(root);
+      return;
+    }
+    const normal = ray.direction.scale(-1);
+    normal.y = 0; // never tip the model over - only its heading follows the wall
+    if (normal.lengthSquared() < 1e-4) {
+      this.faceCameraAtPlacement(root);
+      return;
+    }
+    normal.normalize();
+    root.rotationQuaternion = Quaternion.RotationAxis(Vector3.Up(), Math.atan2(normal.x, normal.z));
+    // Root position is the model's footprint centre, so half the model would stick out
+    // through the wall it was just put on. Slide it forward until nothing is behind the
+    // wall surface.
+    const bounds = this.placementWorldBounds(true);
+    if (!bounds) return;
+    let backMost = Infinity;
+    for (const x of [bounds.min.x, bounds.max.x]) {
+      for (const z of [bounds.min.z, bounds.max.z]) {
+        backMost = Math.min(backMost, (x - root.position.x) * normal.x + (z - root.position.z) * normal.z);
+      }
+    }
+    if (Number.isFinite(backMost) && backMost < 0) root.position.addInPlace(normal.scale(-backMost));
   }
 
   // Points the placement root's local +Z ("forward", Babylon's mesh-orientation
