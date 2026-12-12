@@ -2458,7 +2458,7 @@ export class XRManager {
   // actions as the phone overlay - clickable with the controller laser + trigger - and a
   // reminder of the stick/button mapping.
   private createARPanel(controller?: WebXRInputSource): void {
-    const plane = MeshBuilder.CreatePlane('xr_ar_panel', { width: 0.28, height: 0.34 }, this.scene);
+    const plane = MeshBuilder.CreatePlane('xr_ar_panel', { width: 0.28, height: 0.4 }, this.scene);
     plane.isPickable = true;
     plane.renderingGroupId = 1;
     this.positionVRMenu(plane, controller);
@@ -2478,7 +2478,7 @@ export class XRManager {
       }
     }
 
-    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 680, 800);
+    const adt = AdvancedDynamicTexture.CreateForMesh(plane, 680, 960);
     const card = this.createXRPanelCard(adt);
 
     const panel = new StackPanel('xrArPanelStack');
@@ -2526,6 +2526,16 @@ export class XRManager {
     row([['Re-place', () => this.beginARReposition()], ['1:1 size', () => this.resetPlacedModelScale()]]);
     row([['- Smaller', () => this.scalePlacedModel(1 / 1.15)], ['+ Bigger', () => this.scalePlacedModel(1.15)]]);
     row([['Rotate L', () => this.rotatePlacedModel(-Math.PI / 12)], ['Rotate R', () => this.rotatePlacedModel(Math.PI / 12)]]);
+    // The phone overlay's move cross, brought into the headset panel: without arrows a
+    // raised model could not be walked back into position at all, and fine-correcting a
+    // placement meant re-placing it. Hold to creep, same step size as the phone buttons.
+    const NUDGE_STEP = 0.03;
+    row([
+      ['◀', () => this.nudgePlacedModel(0, -NUDGE_STEP), undefined, () => this.nudgePlacedModel(0, -NUDGE_STEP)],
+      ['▲', () => this.nudgePlacedModel(NUDGE_STEP, 0), undefined, () => this.nudgePlacedModel(NUDGE_STEP, 0)],
+      ['▼', () => this.nudgePlacedModel(-NUDGE_STEP, 0), undefined, () => this.nudgePlacedModel(-NUDGE_STEP, 0)],
+      ['▶', () => this.nudgePlacedModel(0, NUDGE_STEP), undefined, () => this.nudgePlacedModel(0, NUDGE_STEP)],
+    ]);
     // Same up/down the phone overlay got - the stick only moves the model across the
     // floor, so a headset AR session had no way to lift the model or drop it back down.
     // Now hold-to-repeat as well, matching the phone's Up/Down buttons: a single tap still
@@ -2537,7 +2547,7 @@ export class XRManager {
       ['Raise', () => this.raisePlacedModel(0.2), undefined, () => this.raisePlacedModel(HEIGHT_STEP)],
     ]);
     row([['Mirror', () => this.mirrorPlacedModel()], ['Exit AR', () => { void this.exitXR(); }, 'danger']]);
-    text('Left stick: move  -  Right stick: rotate / scale\nTrigger: place  -  A: re-place  -  B: 1:1  -  Y: hide panel', 18, 86, 'rgba(190, 216, 240, 0.55)');
+    text('◀ ▶: move sideways  -  ▲ ▼: move forward / back\nLeft stick: move  -  Right stick: rotate / scale\nTrigger: place  -  A: re-place  -  B: 1:1  -  Y: hide panel', 18, 130, 'rgba(190, 216, 240, 0.55)');
 
     this.arPanelMesh = plane;
     this.arPanelAdt = adt;
