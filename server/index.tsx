@@ -1229,6 +1229,8 @@ app.post('/make-server-cf230d31/upload-model', async (c) => {
       assignedClients,
       uploadDate: new Date().toISOString(),
       views: 0,
+      // Permanent per-model share id, used by the QR code / public link on Models page.
+      publicShareId: newShareId(),
       signedUrl: signedUrlData?.signedUrl,
       thumbnail: thumbnailUrl
     };
@@ -1364,6 +1366,8 @@ app.post('/make-server-cf230d31/finalize-model-upload', async (c) => {
       assignedClients,
       uploadDate: new Date().toISOString(),
       views: 0,
+      // Permanent per-model share id, used by the QR code / public link on Models page.
+      publicShareId: newShareId(),
       signedUrl: resolvedSignedUrl,
       thumbnail: thumbnailUrl
     };
@@ -1595,6 +1599,15 @@ app.get('/make-server-cf230d31/models', async (c) => {
       }
     }
     
+    // Every model has its own share link + QR code, including models uploaded before
+    // share ids existed - add one the first time such a model is listed.
+    for (const model of models) {
+      if (!model.publicShareId) {
+        model.publicShareId = newShareId();
+        await kv.set(`model:${model.id}`, model);
+      }
+    }
+
     // Never ship the share-password hash to the browser - clients only get a hasPassword flag.
     return c.json({ models: models.map(publicModelView) });
     
@@ -1819,8 +1832,9 @@ app.patch('/make-server-cf230d31/models/:id/demo', async (c) => {
         }
       }
     } else {
+      // The share id stays: every model keeps its permanent QR link. Turning demo off
+      // only removes the password, so the link opens without one again.
       model.isDemo = false;
-      delete model.publicShareId;
       delete model.sharePasswordHash;
       delete model.sharePasswordSalt;
     }
@@ -1855,7 +1869,7 @@ app.get('/make-server-cf230d31/public/demo/:shareId', async (c) => {
       return c.json({ error: 'Demo not found' }, 404);
     }
     const allModels = await kv.getByPrefix('model:');
-    const model = allModels.find((m: any) => m?.isDemo === true && m?.publicShareId === shareId);
+    const model = allModels.find((m: any) => m?.publicShareId === shareId);
     if (!model) {
       return c.json({ error: 'Demo not found' }, 404);
     }
@@ -1900,7 +1914,7 @@ app.post('/make-server-cf230d31/public/demo/:shareId/unlock', async (c) => {
     }
 
     const allModels = await kv.getByPrefix('model:');
-    const model = allModels.find((m: any) => m?.isDemo === true && m?.publicShareId === shareId);
+    const model = allModels.find((m: any) => m?.publicShareId === shareId);
     if (!model) {
       return c.json({ error: 'Demo not found' }, 404);
     }

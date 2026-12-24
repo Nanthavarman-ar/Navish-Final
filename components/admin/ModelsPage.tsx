@@ -162,7 +162,7 @@ export function ModelsPage() {
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoPassword, setDemoPassword] = useState('');
   const demoModel = demoDialogModelId ? models.find((m) => m.id.toString() === demoDialogModelId) : null;
-  const demoLink = demoModel?.isDemo && demoModel?.publicShareId
+  const demoLink = demoModel?.publicShareId
     ? `${window.location.origin}/demo/${demoModel.publicShareId}`
     : '';
 
@@ -177,14 +177,12 @@ export function ModelsPage() {
       const updated = result?.model;
       setModels(prev => prev.map(m =>
         m.id.toString() === modelId.toString()
-          ? { ...m, isDemo: !!updated?.isDemo, publicShareId: updated?.publicShareId, hasPassword: !!updated?.hasPassword }
+          ? { ...m, isDemo: !!updated?.isDemo, publicShareId: updated?.publicShareId || m.publicShareId, hasPassword: !!updated?.hasPassword }
           : m
       ));
       showToast.success(
-        enabled ? 'Public demo link created' : 'Demo link turned off',
-        enabled
-          ? (updated?.hasPassword ? 'Viewers must enter the password before the model opens.' : 'Anyone with the link can view this model - no login needed.')
-          : 'The old link no longer works.',
+        updated?.hasPassword ? 'Password saved' : 'Password removed',
+        updated?.hasPassword ? 'Viewers must enter the password before the model opens.' : 'Anyone with the link can view this model - no login needed.',
       );
       setDemoPassword('');
     } catch (error) {
@@ -498,8 +496,8 @@ export function ModelsPage() {
                     size="sm"
                     variant="outline"
                     className="border-white text-white hover:bg-white hover:text-black"
-                    title="Public demo link"
-                    aria-label="Public demo link"
+                    title="Share link and QR code"
+                    aria-label="Share link and QR code"
                   >
                     <Share2 className="w-3 h-3" />
                   </Button>
@@ -528,7 +526,7 @@ export function ModelsPage() {
               <CardHeader className="pb-2">
                 <CardTitle className="text-white text-lg flex items-center gap-2">
                   {model.name}
-                  {model.isDemo && <Badge className="bg-red-500/20 text-red-300 border border-red-400/40">Public demo</Badge>}
+                  {model.hasPassword && <Badge className="bg-red-500/20 text-red-300 border border-red-400/40"><Lock className="w-3 h-3 mr-1" />Password</Badge>}
                 </CardTitle>
                 <CardDescription className="text-gray-400 text-sm line-clamp-2">
                   {model.description}
@@ -647,10 +645,10 @@ export function ModelsPage() {
                       onClick={() => setDemoDialogModelId(model.id.toString())}
                       size="sm"
                       variant="outline"
-                      className={model.isDemo ? 'border-red-400 text-red-300 hover:bg-red-400 hover:text-white' : 'border-slate-600'}
+                      className={model.hasPassword ? 'border-red-400 text-red-300 hover:bg-red-400 hover:text-white' : 'border-slate-600'}
                     >
                       <Share2 className="w-4 h-4 mr-1" />
-                      {model.isDemo ? 'Demo link' : 'Make demo'}
+                      QR / Link
                     </Button>
                     <Button
                       onClick={() => handleDownloadModel(model.id)}
@@ -789,9 +787,9 @@ export function ModelsPage() {
       <Dialog open={!!demoModel} onOpenChange={(open) => { if (!open) setDemoDialogModelId(null); }}>
         <DialogContent className="bg-slate-800 border-slate-700 text-white">
           <DialogHeader>
-            <DialogTitle>Public demo link</DialogTitle>
+            <DialogTitle>Share link and QR code</DialogTitle>
             <DialogDescription className="text-gray-400">
-              {demoModel?.name} - the link opens this one model in the 3D viewer without logging in. Viewers can look around but can't upload or change anything. Add a password to make the link private to whoever you give it to.
+              {demoModel?.name} - scan the QR code or send the link. It opens this one model in the 3D viewer without logging in. Viewers can look around but can't upload or change anything. Add a password to make the link private to whoever you give it to.
             </DialogDescription>
           </DialogHeader>
           {demoLink ? (
@@ -844,14 +842,16 @@ export function ModelsPage() {
                 <Button variant="outline" className="border-slate-600" onClick={() => window.open(demoLink, '_blank', 'noopener')}>
                   <ExternalLink className="w-4 h-4 mr-1" /> Open
                 </Button>
-                <Button
-                  variant="outline"
-                  className="border-red-400 text-red-400 hover:bg-red-400 hover:text-white"
-                  disabled={demoBusy}
-                  onClick={() => demoModel && setDemoSharing(demoModel.id, false)}
-                >
-                  Stop sharing
-                </Button>
+                {demoModel?.isDemo && (
+                  <Button
+                    variant="outline"
+                    className="border-red-400 text-red-400 hover:bg-red-400 hover:text-white"
+                    disabled={demoBusy}
+                    onClick={() => demoModel && setDemoSharing(demoModel.id, false)}
+                  >
+                    Remove password
+                  </Button>
+                )}
               </div>
             </div>
           ) : (
@@ -861,7 +861,7 @@ export function ModelsPage() {
                 disabled={demoBusy}
                 onClick={() => demoModel && setDemoSharing(demoModel.id, true)}
               >
-                <Share2 className="w-4 h-4 mr-1" /> {demoBusy ? 'Creating...' : 'Create public demo link'}
+                <Share2 className="w-4 h-4 mr-1" /> {demoBusy ? 'Creating...' : 'Create share link'}
               </Button>
             </div>
           )}
