@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -795,6 +796,13 @@ export function ModelsPage() {
           </DialogHeader>
           {demoLink ? (
             <div className="space-y-3">
+              {/* Scan code for the same no-login link - the client points a phone camera at
+                  it and the model opens; nothing to type. */}
+              <div className="flex justify-center">
+                <div className="bg-white p-3 rounded-lg">
+                  <QRCodeSVG value={demoLink} size={168} />
+                </div>
+              </div>
               <div className="flex gap-2">
                 <Input readOnly value={demoLink} className="bg-slate-700 border-slate-600 text-white" onFocus={(e) => e.currentTarget.select()} />
                 <Button onClick={copyDemoLink} className="bg-cyan-600 hover:bg-cyan-700 shrink-0">
