@@ -293,8 +293,9 @@
 #  35. SUPERSAMPLE only on textured objects up to 512 px (was 1024). A 1024 px map was
 #      baked at 2048 x 2048 (4x the pixels) for almost no visible gain.
 #      BABYLON_BAKE_SUPERSAMPLE_MAX=1024 restores v7.
-#  36. BOUNCES: max 8 -> 6, transmission 4 -> 2, transparent 8 -> 4. Diffuse stays at 4
-#      (interior light through windows). BABYLON_BAKE_BOUNCES=8 restores v7.
+#  36. BOUNCES stay at v7 values (max 8, diffuse 4, transmission 4, transparent 8) so
+#      room light through glass and windows is not dimmed. The time is saved on samples,
+#      supersampling, UV passes and probes instead. BABYLON_BAKE_BOUNCES still overrides.
 #  37. EXISTING LIGHTMAP UVs are reused without re-unwrapping when they are valid and
 #      cover at least 45% of the square - the extra Smart UV Project + Pack pass that
 #      fix #31 added ran on EVERY object and rarely won. Bad/shattered UVs are still
@@ -389,10 +390,12 @@ _env_texels = os.environ.get("BABYLON_BAKE_TEXELS_PER_M", "").strip()
 if _env_texels:
     BAKE_TEXELS_PER_M = max(4.0, float(_env_texels))
 
-# v8: bounce limits (v6 raised max 4->8 and transmission 2->4 for interior bounce light;
-# 4 diffuse bounces are kept, the extra glossy/transmission bounces are trimmed back).
-BAKE_MAX_BOUNCES = int(os.environ.get("BABYLON_BAKE_BOUNCES", "6") or 6)
+# v8: bounce limits kept at the v7 values (fix #27) so interior lighting, glass and
+# transparent layers stay exactly as v7. They can still be lowered by environment only.
+BAKE_MAX_BOUNCES = int(os.environ.get("BABYLON_BAKE_BOUNCES", "8") or 8)
 BAKE_DIFFUSE_BOUNCES = int(os.environ.get("BABYLON_BAKE_DIFFUSE_BOUNCES", "4") or 4)
+BAKE_TRANSMISSION_BOUNCES = int(os.environ.get("BABYLON_BAKE_TRANSMISSION_BOUNCES", "4") or 4)
+BAKE_TRANSPARENT_BOUNCES = int(os.environ.get("BABYLON_BAKE_TRANSPARENT_BOUNCES", "8") or 8)
 
 # Cycles "Light Tree" many-light sampling. v3 forced it OFF (fix #2) after a
 # many-light scene baked black with it on. That diagnosis was wrong: the black
@@ -1919,8 +1922,8 @@ def configure_cycles():
             cycles.max_bounces = BAKE_MAX_BOUNCES
             cycles.diffuse_bounces = BAKE_DIFFUSE_BOUNCES
             cycles.glossy_bounces = 2
-            cycles.transmission_bounces = 2
-            cycles.transparent_max_bounces = 4
+            cycles.transmission_bounces = BAKE_TRANSMISSION_BOUNCES
+            cycles.transparent_max_bounces = BAKE_TRANSPARENT_BOUNCES
         except Exception:
             pass
 
