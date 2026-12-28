@@ -1115,7 +1115,11 @@ const BabylonWorkspace: React.FC<BabylonWorkspaceProps> = ({
           // point that matters (before it does anything) - if the user has already
           // navigated to a different model by the time this would run, its result would
           // only ever touch this now-unused mesh list, harmless but pointless.
-          if (!cancelled) {
+          // Skipped on phones, tablets and Quest headsets: the classifier downloads ~150MB
+          // of model weights and runs on the main thread, which made the model feel slow or
+          // frozen right after it appeared on those devices. Desktop keeps the feature.
+          const skipHeavyClassifier = /Android|iPhone|iPad|iPod|Mobile|OculusBrowser|Quest/i.test(navigator.userAgent);
+          if (!cancelled && !skipHeavyClassifier) {
             classifyMaterialsByTexture(newMeshes).catch((error) => {
               console.warn('[textureMaterialClassifier] Material recognition pass failed:', error);
             });

@@ -27,7 +27,10 @@ export function ClientDashboard() {
   const { setSelectedModel } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  // Same preference the admin list, demo viewer and restore flow use: the KTX2 build
+  // loads faster once the server-side optimize is ready, with the original file as fallback.
   const getModelUrl = (model: any): string | null =>
+    (model?.ktx2Status === 'ready' && model?.ktx2Url) ||
     model?.modelUrl ||
     model?.signedUrl ||
     model?.url ||
