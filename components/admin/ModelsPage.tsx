@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
+import React, { useRef, useState } from 'react';
+import { QRCodeCanvas } from 'qrcode.react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -213,6 +213,48 @@ export function ModelsPage() {
     } catch {
       showToast.info('Copy this link', demoLink);
     }
+  };
+
+  // The on-screen QR is a canvas, so the same code can be saved as a PNG with the model
+  // name under it. The admin can then send that image to the client or print it.
+  const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const downloadQrCode = () => {
+    const source = qrCanvasRef.current;
+    if (!source || !demoLink) return;
+    const qrSize = 720;
+    const pad = 48;
+    const label = demoModel?.name || 'Naviz model';
+    const out = document.createElement('canvas');
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+    const nameFont = '600 36px system-ui, -apple-system, Segoe UI, sans-serif';
+    out.width = qrSize + pad * 2;
+    out.height = qrSize + pad * 2 + 72;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(source, pad, pad, qrSize, qrSize);
+    ctx.fillStyle = '#0f172a';
+    ctx.font = nameFont;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, out.width / 2, pad + qrSize + 36, qrSize);
+    const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'model';
+    out.toBlob((blob) => {
+      if (!blob) {
+        showToast.error('Could not save the QR code', 'Please try again');
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `qr-${slug}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast.success('QR code saved', `qr-${slug}.png`);
+    }, 'image/png');
   };
 
   const [assignDialog, setAssignDialog] = useState<{ open: boolean; modelIds: (string | number)[]; searchTerm: string; selectedClients: string[] }>({ open: false, modelIds: [], searchTerm: '', selectedClients: [] });
@@ -798,9 +840,12 @@ export function ModelsPage() {
                   it and the model opens; nothing to type. */}
               <div className="flex justify-center">
                 <div className="bg-white p-3 rounded-lg">
-                  <QRCodeSVG value={demoLink} size={168} />
+                  <QRCodeCanvas ref={qrCanvasRef} value={demoLink} size={168} marginSize={0} />
                 </div>
               </div>
+              <Button variant="outline" className="w-full border-slate-600" onClick={downloadQrCode}>
+                <Download className="w-4 h-4 mr-1" /> Download QR code
+              </Button>
               <div className="flex gap-2">
                 <Input readOnly value={demoLink} className="bg-slate-700 border-slate-600 text-white" onFocus={(e) => e.currentTarget.select()} />
                 <Button onClick={copyDemoLink} className="bg-cyan-600 hover:bg-cyan-700 shrink-0">
