@@ -1,16 +1,18 @@
-import { AbstractMesh, PBRMaterial, VertexBuffer } from '@babylonjs/core';
+import { AbstractMesh, Color3, PBRMaterial, VertexBuffer } from '@babylonjs/core';
 
 // Helpers for "Baked Lighting Mode" - models whose lighting was baked into textures
-// (typically a Blender/Cycles bake, see scripts/blender/02_BAKE_FINAL_BABYLON_STATIC_FAST_v4.py)
+// (typically a Blender/Cycles bake, see scripts/blender/02_BAKE_FINAL_BABYLON_STATIC_FAST_v8.py)
 // and therefore must be shown as-is instead of being lit a second time by this app.
 //
-// v4 of the bake script exports every baked material as glTF KHR_materials_unlit, which
-// Babylon's glTF loader turns into PBRMaterial.unlit = true - detected below as "authored
-// unlit". Files exported by the OLDER bake scripts have no such flag: their baked image is
-// wired into the material's EMISSION (baseColor black, emissiveTexture set) and the material
-// name carries the "__BABYLON_BAKED" suffix - detected below as a fallback so those files are
-// still shown correctly instead of silently getting this app's lighting, tone mapping and
-// SSAO layered on top.
+// Three bake formats are recognised:
+//  1. LIGHT-ONLY BAKE (v8 default) - the original textured material is kept and the
+//     light-only image rides in the glTF emissiveTexture on its own UV set (TEXCOORD_1).
+//     glTF has no lightmap slot, so it is converted here into a real lightmap: the
+//     material becomes unlit and the PBR shader multiplies base colour * lightmap.
+//     The texture keeps its full resolution, so it stays sharp (not blurry / toy-like).
+//  2. KHR_materials_unlit (v4-v8 combined bake) - Babylon sets PBRMaterial.unlit = true.
+//  3. Very old bakes: baked image in the EMISSIVE slot (baseColor black, emissiveTexture
+//     set, "__BABYLON_BAKED" material name, no texCoord).
 
 const BAKED_MATERIAL_NAME = /__BABYLON_BAKED/i;
 const NEAR_BLACK_ALBEDO_SUM = 0.03;
@@ -18,6 +20,8 @@ const NEAR_BLACK_ALBEDO_SUM = 0.03;
 export interface BakedDetectionResult {
   /** Materials the file itself marks unlit (KHR_materials_unlit). */
   authoredUnlitCount: number;
+  /** Light-only bakes: original texture + light map on UV2 (emissiveTexture). */
+  lightmapBakedCount: number;
   /** Materials recognised as older-script bakes (emissive-only, "__BABYLON_BAKED"). */
   legacyBakedCount: number;
   /** True when any material in the loaded meshes is an authored or legacy bake. */
@@ -27,6 +31,19 @@ export interface BakedDetectionResult {
 function isNearBlackAlbedo(material: PBRMaterial): boolean {
   const c = material.albedoColor;
   return !!c && c.r + c.g + c.b < NEAR_BLACK_ALBEDO_SUM;
+}
+
+/**
+ * Light-only bake (v8, BABYLON_BAKE_LIGHT_ONLY): "__BABYLON_BAKED" material name,
+ * NOT unlit, light-only image in emissiveTexture sampled on TEXCOORD_1, and the mesh
+ * actually carries that second UV set.
+ */
+export function isLightmapBakedMaterial(mesh: AbstractMesh, material: PBRMaterial): boolean {
+  if (material.unlit) return false;
+  if (!BAKED_MATERIAL_NAME.test(material.name)) return false;
+  const emissive = material.emissiveTexture;
+  if (!emissive) return false;
+  return emissive.coordinatesIndex === 1 && mesh.isVerticesDataPresent(VertexBuffer.UV2Kind);
 }
 
 /**
@@ -43,15 +60,14 @@ export function isLegacyBakedMaterial(material: PBRMaterial): boolean {
 
 /**
  * Records, per material, whether the FILE says it's a bake (metadata.authoredUnlit /
- * metadata.legacyBaked) so toggling Baked Lighting Mode off later can restore each
- * material to what the file itself authored rather than force-lighting a bake.
- * Legacy bakes are also switched to unlit here, and their emissive texture is re-pointed at
- * the lightmap UV set (UV2 / TEXCOORD_1) when the mesh still has one - the old script never
- * wrote a texCoord, so the loader sampled the baked image with the original tiled UV0.
+ * metadata.lightmapBaked / metadata.legacyBaked) so toggling Baked Lighting Mode off
+ * later can restore each material to what the file itself authored rather than
+ * force-lighting a bake.
  */
 export function detectBakedMaterials(meshes: AbstractMesh[]): BakedDetectionResult {
   const seen = new Set<PBRMaterial>();
   let authoredUnlitCount = 0;
+  let lightmapBakedCount = 0;
   let legacyBakedCount = 0;
 
   for (const mesh of meshes) {
@@ -66,6 +82,23 @@ export function detectBakedMaterials(meshes: AbstractMesh[]): BakedDetectionResu
     if (material.unlit) {
       metadata.authoredUnlit = true;
       authoredUnlitCount++;
+    } else if (isLightmapBakedMaterial(mesh, material)) {
+      // Light-only bake: emissiveTexture is the light map, not a glow. Move it into
+      // the lightmap slot so the PBR shader computes baseColour * lightmap, unlit.
+      metadata.authoredUnlit = true;
+      metadata.lightmapBaked = true;
+      material.unlit = true;
+
+      const lightmap = material.emissiveTexture;
+      material.emissiveTexture = null;
+      material.emissiveColor = Color3.Black();
+      if (lightmap) {
+        lightmap.coordinatesIndex = 1; // TEXCOORD_1 = the Lightmap UV
+        lightmap.gammaSpace = true; // the PNG holds sRGB-encoded light
+        material.lightmapTexture = lightmap;
+        material.useLightmapAsShadowmap = true; // multiply, do not add
+      }
+      lightmapBakedCount++;
     } else if (isLegacyBakedMaterial(material)) {
       metadata.authoredUnlit = true;
       metadata.legacyBaked = true;
@@ -85,8 +118,9 @@ export function detectBakedMaterials(meshes: AbstractMesh[]): BakedDetectionResu
 
   return {
     authoredUnlitCount,
+    lightmapBakedCount,
     legacyBakedCount,
-    bakedFound: authoredUnlitCount + legacyBakedCount > 0,
+    bakedFound: authoredUnlitCount + lightmapBakedCount + legacyBakedCount > 0,
   };
 }
 

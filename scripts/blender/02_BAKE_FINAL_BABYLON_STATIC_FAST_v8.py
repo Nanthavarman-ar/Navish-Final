@@ -28,6 +28,12 @@
 # RESULT
 #   <blend-folder>/BABYLON_BAKED/<blend-name>_BABYLON_FINAL.glb
 #
+#   LIGHT-ONLY (default): the GLB keeps the original textures and carries a
+#   light-only bake per object (emissiveTexture on TEXCOORD_1 = Lightmap).
+#   The website multiplies both, so textures stay sharp.
+#   BABYLON_BAKE_LIGHT_ONLY=0 gives the old combined bake (baked image only,
+#   KHR_materials_unlit).
+#
 #   The source .blend remains editable. Change lights/materials and run
 #   this script again to make a new final GLB.
 #
@@ -340,9 +346,23 @@ from mathutils import Vector
 # ---------------- Bake engine ----------------
 BAKE_ENGINE = "CYCLES"
 
-# Combined is intentionally used because the user wants the actual
-# Blender-looking result while keeping original texture information.
-BAKE_TYPE = "COMBINED"
+# LIGHT-ONLY (default since the "sharp texture, no toy look" change):
+# bake ONLY the light and keep the ORIGINAL textured material in the GLB.
+# A combined bake writes the texture into the lightmap too, so at 96 texels/m
+# every tile/wood/fabric pattern went blurry -> the "plastic / toy" look.
+# In light-only mode:
+#   - bake type is DIFFUSE, influence = Direct + Indirect only (Color off),
+#     so the image is pure light: white = lit, black = shadow, no texture.
+#   - the export copy keeps the source material and its UV0 texture.
+#   - the light-only image goes into the glTF EMISSIVE slot on its own UV
+#     set (TEXCOORD_1 = Lightmap). glTF has no lightmap slot, so the website
+#     reads that texture as the lightmap and multiplies it with the base
+#     texture (components/utils/bakedLighting.ts).
+# BABYLON_BAKE_LIGHT_ONLY=0 restores the old combined-bake behaviour.
+LIGHT_ONLY = os.environ.get("BABYLON_BAKE_LIGHT_ONLY", "1") == "1"
+
+# Combined = the old "texture + lighting in one image" bake.
+BAKE_TYPE = "DIFFUSE" if LIGHT_ONLY else "COMBINED"
 
 # ---------------- Quality mode ----------------
 # "DRAFT": fast iteration while you're still placing/tuning AutoLights -
@@ -374,6 +394,13 @@ _QUALITY_PRESETS = {
     # finished image looks the same). BABYLON_BAKE_SAMPLES=32 brings the old value back.
     "FINAL": {"samples": 20, "texels_per_m": 96, "min_size": 64, "max_size": 2048, "max_vram_mb": 1024},
 }
+
+# Light-only mode: the image is only light (no texture detail to carry), so it
+# needs far fewer texels. 64 texels/m ~ 1.5 cm per texel - soft shadows stay
+# smooth, and the bake + the file get smaller. BABYLON_BAKE_TEXELS_PER_M=96
+# restores the combined-bake density.
+if LIGHT_ONLY:
+    _QUALITY_PRESETS["FINAL"] = {"samples": 20, "texels_per_m": 64, "min_size": 32, "max_size": 1024, "max_vram_mb": 512}
 
 BAKE_SAMPLES = _QUALITY_PRESETS[BAKE_QUALITY_MODE]["samples"]
 BAKE_TEXELS_PER_M = _QUALITY_PRESETS[BAKE_QUALITY_MODE]["texels_per_m"]
@@ -522,12 +549,15 @@ SPLIT_MAX_CHUNKS = 16
 # ---------------- v7: detail / anti-aliasing ----------------
 # Textured objects (fabric, wood, tiles...) get this many times the texel
 # density, and at least TEXTURED_MIN_SIZE px (fix #32).
-DETAIL_BOOST = float(os.environ.get("BABYLON_BAKE_DETAIL_BOOST", "2") or 2)
-TEXTURED_MIN_SIZE = 512 if BAKE_QUALITY_MODE == "FINAL" else 128
+# Light-only: the texture is no longer baked, so a denser map for textured
+# objects buys nothing (1 = off).
+DETAIL_BOOST = float(os.environ.get("BABYLON_BAKE_DETAIL_BOOST", "2" if not LIGHT_ONLY else "1") or 1)
+TEXTURED_MIN_SIZE = (512 if BAKE_QUALITY_MODE == "FINAL" else 128) if not LIGHT_ONLY else BAKE_MIN_SIZE
 # Bake at SUPERSAMPLE x the size and average down (fix #33): a tiled fabric
 # / wood texture finer than one lightmap texel otherwise aliases into a
 # speckled pattern. Only for images up to SUPERSAMPLE_MAX_SIZE px.
-SUPERSAMPLE = int(os.environ.get("BABYLON_BAKE_SUPERSAMPLE", "2" if BAKE_QUALITY_MODE == "FINAL" else "1") or 1)
+# Light-only: the map holds smooth light only, so 2x supersampling is off.
+SUPERSAMPLE = int(os.environ.get("BABYLON_BAKE_SUPERSAMPLE", "2" if (BAKE_QUALITY_MODE == "FINAL" and not LIGHT_ONLY) else "1") or 1)
 # v8: was 1024 - a 1024px textured object was baked at 2048x2048 (4x the pixels) for
 # a very small sharpness gain. 512 keeps supersampling where it matters (small textures)
 # and skips it on big lightmaps. BABYLON_BAKE_SUPERSAMPLE_MAX=1024 restores v7.
@@ -1990,6 +2020,8 @@ def configure_cycles():
         pass
 
     # FIX #1: influence pass toggles.
+    # Light-only: Direct + Indirect light, Color OFF -> pure lighting, the base
+    # colour/texture is NOT baked into the image.
     for pass_name in (
         "use_pass_direct",
         "use_pass_indirect",
@@ -1999,10 +2031,11 @@ def configure_cycles():
         "use_pass_transmission",
         "use_pass_emit",
     ):
+        value = not (LIGHT_ONLY and pass_name == "use_pass_color")
         try:
-            setattr(render.bake, pass_name, True)
+            setattr(render.bake, pass_name, value)
         except Exception as e:
-            print(f"  [BAKE INFLUENCE WARNING] Could not enable {pass_name}: {e}")
+            print(f"  [BAKE INFLUENCE WARNING] Could not set {pass_name}: {e}")
 
     vs = scene.view_settings
     log(
@@ -2376,6 +2409,101 @@ def restore_bake_material_fixes(undo):
             socket.default_value = value
         except Exception:
             pass
+
+
+# ---------------- light-only: white diffuse for the bake ----------------
+# Cycles' DIFFUSE bake writes pure BLACK when the Principled Base Color is
+# linked to an image texture (measured, Blender 5.2: constant colour -> 0.69,
+# same value in a texture -> 0.00), and a Diffuse/Glossy node material is not
+# a plain diffuse surface either. The light-only bake does not depend on the
+# surface colour anyway (a white and a 20% grey surface bake the same
+# numbers), so for the bake the material is made a plain WHITE diffuse and put
+# back right after.
+LIGHT_BAKE_DIFFUSE_NODE = "BABYLON_LIGHT_ONLY_WHITE"
+
+
+def prepare_light_only_bake_materials(meshes):
+    undo = []
+    seen = set()
+
+    for obj in meshes:
+        if is_glass_only_object(obj):
+            continue
+        for slot in obj.material_slots:
+            mat = slot.material
+            if not mat or mat.name in seen:
+                continue
+            seen.add(mat.name)
+
+            try:
+                if not mat.use_nodes:
+                    mat.use_nodes = True
+                nt = mat.node_tree
+                nodes, links = nt.nodes, nt.links
+                out = find_output(mat)
+                if out is None:
+                    continue
+
+                bsdf = find_principled(mat)
+                if bsdf is not None:
+                    base = bsdf.inputs.get("Base Color")
+                    if base is None:
+                        continue
+                    removed = []
+                    for link in list(base.links):
+                        removed.append((link.from_node, link.from_socket.name))
+                        links.remove(link)
+                    old = tuple(base.default_value)
+                    base.default_value = (1.0, 1.0, 1.0, 1.0)
+                    undo.append(("base", base, old, removed))
+                else:
+                    surface = out.inputs.get("Surface")
+                    if surface is None:
+                        continue
+                    removed = [(l.from_node, l.from_socket.name) for l in list(surface.links)]
+                    for link in list(surface.links):
+                        links.remove(link)
+                    diff = nodes.new("ShaderNodeBsdfDiffuse")
+                    diff.name = LIGHT_BAKE_DIFFUSE_NODE
+                    diff.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+                    links.new(diff.outputs["BSDF"], surface)
+                    undo.append(("surface", mat, None, removed))
+            except Exception as e:
+                print(f"  [LIGHT-ONLY PREP WARNING] {obj.name}/{mat.name}: {e}")
+
+    if undo:
+        log(f"Light-only bake: {len(undo)} material(s) baked as plain white diffuse.")
+
+    return undo
+
+
+def restore_light_only_bake_materials(undo):
+    for kind, obj, old, removed in reversed(undo or []):
+        try:
+            if kind == "base":
+                socket = obj
+                socket.default_value = old
+                links = socket.id_data.links
+                for node, out_name in removed:
+                    out_sock = next((s for s in node.outputs if s.name == out_name), None)
+                    if out_sock is not None:
+                        links.new(out_sock, socket)
+            else:
+                mat = obj
+                nt = mat.node_tree
+                nodes, links = nt.nodes, nt.links
+                diff = nodes.get(LIGHT_BAKE_DIFFUSE_NODE)
+                if diff is not None:
+                    nodes.remove(diff)
+                out = find_output(mat)
+                surface = out.inputs.get("Surface") if out is not None else None
+                if surface is not None:
+                    for node, out_name in removed:
+                        out_sock = next((s for s in node.outputs if s.name == out_name), None)
+                        if out_sock is not None:
+                            links.new(out_sock, surface)
+        except Exception as e:
+            print(f"  [LIGHT-ONLY RESTORE WARNING] {e}")
 
 
 # ---------------- v6: glass lets the sun through (fix #28) ----------------
@@ -3484,6 +3612,133 @@ def bake_one_object(obj, size):
 # EXPORT COPY MATERIAL
 # ================================================================
 
+def _ensure_export_principled(mat):
+    """
+    Light-only: the export copy reuses the source material, but glTF can only
+    carry a Principled BSDF. A material built from Diffuse/Glossy nodes gets a
+    Principled added for the EXPORT COPY only, using its own diffuse texture
+    (or its viewport colour) as Base Color.
+    """
+    nt = mat.node_tree
+    nodes, links = nt.nodes, nt.links
+
+    out = find_output(mat)
+    if out is None:
+        out = nodes.new("ShaderNodeOutputMaterial")
+        out.is_active_output = True
+
+    tex = None
+    base_col = None
+    diffuse = next((n for n in nodes if n.type == "BSDF_DIFFUSE"), None)
+    if diffuse is not None:
+        color_in = diffuse.inputs.get("Color")
+        if color_in is not None:
+            if color_in.is_linked:
+                src = color_in.links[0].from_node
+                if src.type == "TEX_IMAGE" and src.image is not None:
+                    tex = src
+            else:
+                c = color_in.default_value
+                base_col = (c[0], c[1], c[2], 1.0)
+    if tex is None and base_col is None:
+        for node in nodes:
+            if (node.type == "TEX_IMAGE" and node.image is not None
+                    and node.name != BAKE_NODE_NAME):
+                tex = node
+                break
+
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    base = bsdf.inputs.get("Base Color")
+    if base is not None:
+        if tex is not None and tex.image is not None:
+            links.new(tex.outputs["Color"], base)
+        else:
+            c = base_col if base_col is not None else tuple(mat.diffuse_color)
+            base.default_value = (c[0], c[1], c[2], 1.0)
+
+    surface = out.inputs.get("Surface")
+    if surface is not None:
+        for link in list(surface.links):
+            links.remove(link)
+        links.new(bsdf.outputs["BSDF"], surface)
+
+    return bsdf
+
+
+def make_lightmap_export_material(source_mat, baked_image):
+    """
+    LIGHT-ONLY export material: a copy of the ORIGINAL textured material plus
+    the light-only bake. In the GLB:
+
+        baseColorTexture  = original texture (UV0, same as the source)
+        emissiveTexture   = light-only bake  (Lightmap UV = TEXCOORD_1)
+        emissiveFactor    = [1, 1, 1]
+
+    glTF has no lightmap slot, so emissiveTexture is the carrier. The website
+    (components/utils/bakedLighting.ts) reads it as the lightmap, makes the
+    material unlit and lets the PBR shader compute albedo * lightmap. That is
+    why the texture stays sharp instead of being baked at lightmap density.
+    """
+    mat = source_mat.copy()
+    mat.name = f"{source_mat.name}__BABYLON_BAKED"
+
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nodes, links = nt.nodes, nt.links
+
+    # The bake target node left on the source material is not part of the look.
+    for node in list(nodes):
+        if node.name == BAKE_NODE_NAME:
+            nodes.remove(node)
+
+    bsdf = find_principled(mat)
+    if bsdf is None:
+        bsdf = _ensure_export_principled(mat)
+
+    uv_node = nodes.new("ShaderNodeUVMap")
+    uv_node.name = "BABYLON_LIGHTMAP_UV"
+    uv_node.label = f"UV: {LIGHTMAP_UV_NAME}"
+    uv_node.uv_map = LIGHTMAP_UV_NAME
+    uv_node.location = (-700, -300)
+
+    image_node = nodes.new("ShaderNodeTexImage")
+    image_node.name = "BABYLON_LIGHTMAP_IMAGE"
+    image_node.label = "LIGHT ONLY (website multiplies it with the texture)"
+    image_node.image = baked_image
+    image_node.interpolation = "Linear"
+    # EXTEND -> glTF CLAMP_TO_EDGE, so mip filtering can't pull in texels
+    # from the opposite side of the lightmap.
+    image_node.extension = "EXTEND"
+    image_node.location = (-400, -300)
+
+    set_image_colorspace(baked_image, BAKE_COLORSPACE)
+
+    links.new(uv_node.outputs["UV"], image_node.inputs["Vector"])
+
+    emission = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+    if emission is not None:
+        for link in list(emission.links):
+            links.remove(link)
+        links.new(image_node.outputs["Color"], emission)
+
+    strength = bsdf.inputs.get("Emission Strength")
+    if strength is not None:
+        for link in list(strength.links):
+            links.remove(link)
+        strength.default_value = 1.0
+
+    if DOUBLE_SIDED_EXPORT:
+        mat.use_backface_culling = False
+
+    mat["BABYLON_BAKED"] = True
+    mat["BAKED_IMAGE"] = baked_image.name
+    mat["BAKED_UV"] = LIGHTMAP_UV_NAME
+    mat["STATIC_LIGHTING"] = True
+    mat["LIGHT_ONLY"] = True
+
+    return mat
+
+
 def make_static_export_material(source_mat, baked_image):
     """
     Fresh material for the export copy (the source material is never
@@ -3637,10 +3892,16 @@ def make_export_copy(source_obj, baked_image, export_collection):
             new_materials.append(make_glass_export_material(source_mat))
             continue
 
-        baked_mat = make_static_export_material(
-            source_mat,
-            baked_image,
-        )
+        if LIGHT_ONLY:
+            baked_mat = make_lightmap_export_material(
+                source_mat,
+                baked_image,
+            )
+        else:
+            baked_mat = make_static_export_material(
+                source_mat,
+                baked_image,
+            )
 
         new_materials.append(baked_mat)
 
@@ -3654,24 +3915,48 @@ def make_export_copy(source_obj, baked_image, export_collection):
         except Exception as e:
             print(f"  [SLOT WARNING] {export_obj.name} slot {index}: {e}")
 
-    # Fix #6: the export copy keeps ONLY the Lightmap UV, so the GLB has a
-    # single UV set (TEXCOORD_0 = Lightmap) and no viewer can sample the
-    # baked image with the original tiled UV0. This is the COPY's mesh data
-    # (source_obj.data.copy() above) - the source object keeps every UV.
+    # This is the COPY's mesh data (source_obj.data.copy() above) - the source
+    # object keeps every UV.
     mesh = export_obj.data
-    for layer in list(mesh.uv_layers):
-        if layer.name != LIGHTMAP_UV_NAME:
+    if LIGHT_ONLY:
+        # Keep the original UV0 (the texture) and the Lightmap UV (the light
+        # map). The Lightmap UV must be layer 1 so it exports as TEXCOORD_1.
+        lm = mesh.uv_layers.get(LIGHTMAP_UV_NAME)
+        uv0 = next((l for l in mesh.uv_layers if l.name != LIGHTMAP_UV_NAME), None)
+        keep = [l.name for l in (uv0, lm) if l is not None]
+        for layer in list(mesh.uv_layers):
+            if layer.name not in keep:
+                try:
+                    mesh.uv_layers.remove(layer)
+                except Exception as e:
+                    print(f"  [UV CLEANUP WARNING] {export_obj.name}/{layer.name}: {e}")
+        if uv0 is not None:
             try:
-                mesh.uv_layers.remove(layer)
-            except Exception as e:
-                print(f"  [UV CLEANUP WARNING] {export_obj.name}/{layer.name}: {e}")
+                mesh.uv_layers.active_index = list(mesh.uv_layers).index(mesh.uv_layers.get(keep[0]))
+            except Exception:
+                pass
+        elif lm is not None:
+            try:
+                mesh.uv_layers.active_index = list(mesh.uv_layers).index(lm)
+            except Exception:
+                pass
+    else:
+        # Fix #6: the export copy keeps ONLY the Lightmap UV, so the GLB has a
+        # single UV set (TEXCOORD_0 = Lightmap) and no viewer can sample the
+        # baked image with the original tiled UV0.
+        for layer in list(mesh.uv_layers):
+            if layer.name != LIGHTMAP_UV_NAME:
+                try:
+                    mesh.uv_layers.remove(layer)
+                except Exception as e:
+                    print(f"  [UV CLEANUP WARNING] {export_obj.name}/{layer.name}: {e}")
 
-    lm = mesh.uv_layers.get(LIGHTMAP_UV_NAME)
-    if lm:
-        try:
-            mesh.uv_layers.active = lm
-        except Exception:
-            pass
+        lm = mesh.uv_layers.get(LIGHTMAP_UV_NAME)
+        if lm:
+            try:
+                mesh.uv_layers.active = lm
+            except Exception:
+                pass
 
     export_obj["BABYLON_FINAL_BAKED"] = True
     export_obj["SOURCE_OBJECT"] = source_obj.name
@@ -4065,6 +4350,8 @@ def verify_glb(glb_path):
         "uv_out_of_range": 0,
         "extra_uv_sets": 0,
         "glass_materials": 0,
+        "missing_lightmap": 0,
+        "lightmap_wrong_uv": 0,
     }
 
     try:
@@ -4098,16 +4385,26 @@ def verify_glb(glb_path):
 
         summary["baked_materials"] += 1
 
-        if "KHR_materials_unlit" not in (mat.get("extensions") or {}):
-            summary["not_unlit"] += 1
+        if LIGHT_ONLY:
+            # Light-only: the light map rides in emissiveTexture on TEXCOORD_1.
+            texture_info = mat.get("emissiveTexture")
+            if not texture_info:
+                summary["missing_lightmap"] += 1
+                continue
+            if texture_info.get("texCoord", 0) != 1:
+                summary["lightmap_wrong_uv"] += 1
+            tex_coord = 1
+        else:
+            if "KHR_materials_unlit" not in (mat.get("extensions") or {}):
+                summary["not_unlit"] += 1
 
-        texture_info = (mat.get("pbrMetallicRoughness") or {}).get("baseColorTexture")
+            texture_info = (mat.get("pbrMetallicRoughness") or {}).get("baseColorTexture")
 
-        if not texture_info:
-            summary["no_base_color_texture"] += 1
-            continue
+            if not texture_info:
+                summary["no_base_color_texture"] += 1
+                continue
 
-        tex_coord = texture_info.get("texCoord", 0)
+            tex_coord = texture_info.get("texCoord", 0)
 
         for prim in prims_by_material.get(index, []):
             accessor_index = prim.get("attributes", {}).get(f"TEXCOORD_{tex_coord}")
@@ -4124,6 +4421,11 @@ def verify_glb(glb_path):
 
     if summary["baked_materials"] == 0:
         problems.append("no baked materials found in the GLB")
+    if LIGHT_ONLY:
+        if summary["missing_lightmap"]:
+            problems.append(f"{summary['missing_lightmap']} baked material(s) have no light map (emissiveTexture)")
+        if summary["lightmap_wrong_uv"]:
+            problems.append(f"{summary['lightmap_wrong_uv']} light map(s) are not on TEXCOORD_1")
     if summary["not_unlit"]:
         problems.append(f"{summary['not_unlit']} baked material(s) are NOT KHR_materials_unlit")
     if summary["no_base_color_texture"]:
@@ -4216,8 +4518,12 @@ def final_report(meshes, baked_images, export_objects, glb_path, glb_ok, glb_sum
             f"Bake image size         : {min(sizes)} - {max(sizes)} px "
             f"(~{estimated_vram_mb(sizes):.0f} MB GPU texture memory)"
         )
-    print(f"Bake UV                 : {LIGHTMAP_UV_NAME} (only UV set in the GLB)")
-    print("Export material         : Image Color -> Surface (KHR_materials_unlit)")
+    if LIGHT_ONLY:
+        print(f"Bake UV                 : {LIGHTMAP_UV_NAME} (TEXCOORD_1; original UV0 kept for the texture)")
+        print("Export material         : original texture (UV0) + light-only bake as emissiveTexture (UV1)")
+    else:
+        print(f"Bake UV                 : {LIGHTMAP_UV_NAME} (only UV set in the GLB)")
+        print("Export material         : Image Color -> Surface (KHR_materials_unlit)")
     print(f"View transform baked in : {vs.view_transform} (look={vs.look}, exposure={vs.exposure:+.2f})")
     flip_fixed = sum(1 for st in BAKE_STATS if st.get("flipped_share"))
     dark_ok = sum(1 for st in BAKE_STATS if st["black"] and "dark-albedo" in st["flags"])
@@ -4252,6 +4558,8 @@ def final_report(meshes, baked_images, export_objects, glb_path, glb_ok, glb_sum
             f"  materials={glb_summary['materials']} baked={glb_summary['baked_materials']} "
             f"not_unlit={glb_summary['not_unlit']} no_texture={glb_summary['no_base_color_texture']} "
             f"missing_uv={glb_summary['missing_uv_attribute']} uv_out_of_range={glb_summary['uv_out_of_range']} "
+            f"missing_lightmap={glb_summary.get('missing_lightmap', 0)} "
+            f"lightmap_wrong_uv={glb_summary.get('lightmap_wrong_uv', 0)} "
             f"extra_uv_sets={glb_summary['extra_uv_sets']} "
             f"glass_materials={glb_summary['glass_materials']}"
         )
@@ -4413,6 +4721,7 @@ def main():
     helper_states = set_helper_lights_for_bake()
     texture_undo = fix_missing_textures(source_meshes)
     material_undo = apply_bake_material_fixes(source_meshes)
+    light_only_undo = prepare_light_only_bake_materials(source_meshes) if LIGHT_ONLY else []
     normals_undo = strip_mirrored_custom_normals(source_meshes)
     glass_undo = apply_glass_shadow_fix(all_source_meshes)
 
@@ -4457,6 +4766,7 @@ def main():
         restore_custom_normals(normals_undo)
         restore_duplicates()
         restore_bake_material_fixes(material_undo)
+        restore_light_only_bake_materials(light_only_undo)
         restore_missing_texture_links(texture_undo)
         restore_helper_lights(helper_states)
         restore_output_settings(saved_output_settings)
